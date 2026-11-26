@@ -15,6 +15,7 @@ pipeline/
     runs.py
     geometry.py
     heatmaps.py
+    llava_context.py
     stage1.py
     stage2.py
     stage2_inputs.py
@@ -159,6 +160,20 @@ These example limits are visualization settings, not validated intact/damaged th
 
 
 A report has status `completed`, `partial`, `failed`, or `empty`, with success/failure counts. Generated outputs are ignored by Git. Old run directories are retained, and the exact new report path is printed and returned by Stage 3.
+
+## LLaVA chat for an assessment run
+
+Run the pipeline first and copy the run ID printed during the run. In a separate terminal command, start chat with that ID. For live answers, start Ollama locally and run `ollama pull llava` once if the model is missing.
+
+```powershell
+.\.venv\Scripts\python.exe -m pipeline.llava_context --run-id '<run_id>'
+```
+
+Chat uses the matching Stage 2 boxes and Stage 4 grades. It also includes anomaly scores when the matching Stage 3 report is available. It checks run IDs, building IDs, and source image hashes before opening a session. An assessment made with `--skip-anomaly` still supports chat with grades and images. Anomaly scores are shown as unavailable for that run.
+
+General questions send the labeled after-image overview and a list ordered by recorded grade. Questions naming one building, such as `What changed at building 9?`, send that building's before and after crops side by side. For focused questions, the terminal prints the recorded grade and review status before LLaVA's answer. LLaVA generates an explanation from the supplied evidence. The assessment reports remain the source for the grade and review status.
+
+Add `--dry-run` to inspect the prompt and image without accessing Ollama, or `-q "What changed at building 9?"` to ask a fixed question. Each chat saves its images, prompts, and answers in a separate session under `llavaContext/<run_id>/`.
 
 For a tracked integration fixture, place a small image pair and its example JSON under `examples/`, with source paths adjusted to that fixture. There is no blanket ignore rule for image or JSON extensions, so those examples can be committed. Do not use the ignored runtime output folders for fixtures you intend to share.
 
