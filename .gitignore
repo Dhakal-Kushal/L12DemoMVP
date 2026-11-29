@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+pytest-cache-files-*/
 .mypy_cache/
 .ruff_cache/
 .ipynb_checkpoints/
@@ -19,6 +20,7 @@ dist/
 *.egg-info/
 
 # Generated pipeline artifacts
+/scripts/tiling_results.csv
 /boxedOutput/
 /stage2json/
 /stage3outputs/
@@ -47,6 +49,10 @@ dist/
 /.codex/
 *.pem
 *.key
+
+# Local project documents and agent configuration
+/documents/
+/AGENTS.md
 
 # Editor, operating system, and runtime files
 .vscode/

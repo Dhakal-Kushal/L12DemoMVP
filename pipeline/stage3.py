@@ -1,5 +1,7 @@
 """Score each Stage 2 after-building crop against its matching before crop."""
 
+from typing import Sequence
+
 import argparse
 import json
 import math
@@ -21,7 +23,7 @@ ENCODER = "vit_small_patch14_dinov2"
 IMAGE_SIZE = (252, 252)
 
 
-def crop_bounds(bbox, size):
+def crop_bounds(bbox: Sequence[float], size: tuple[int, int]) -> tuple[int, int, int, int]:
     xmin, ymin, xmax, ymax = bbox
     if not all(math.isfinite(value) for value in bbox) or xmin >= xmax or ymin >= ymax:
         raise ValueError(f"Invalid Stage 2 bounding box: {bbox}")
@@ -35,7 +37,12 @@ def crop_bounds(bbox, size):
     return bounds
 
 
-def run_stage3_anomalydino(boxes_path, output_dir, device, *, display_range=None, mask_roofs=True):
+def run_stage3_anomalydino(
+    boxes_path: Path | str, output_dir: Path | str, device: str | torch.device, *,
+    display_range: Sequence[float] | None = None, mask_roofs: bool = True,
+) -> Path:
+    if config.STAGE3_MASK_SOURCE not in ("polygon", "sam_mask"):
+        raise ValueError("STAGE3_MASK_SOURCE must be 'polygon' or 'sam_mask'.")
     if display_range is not None:
         low, high = map(float, display_range)
         if not np.isfinite([low, high]).all() or not 0 <= low < high:
@@ -93,7 +100,7 @@ def run_stage3_anomalydino(boxes_path, output_dir, device, *, display_range=None
         ).to(device)
         preprocess = AnomalyDINO.configure_pre_processor(image_size=IMAGE_SIZE).to(device)
 
-    def tensor(image):
+    def tensor(image: Image.Image) -> torch.Tensor:
         rgb = torch.from_numpy(np.array(image.convert("RGB")))
         return preprocess(rgb.permute(2, 0, 1).unsqueeze(0).float().to(device) / 255.0)
 
@@ -138,9 +145,16 @@ def run_stage3_anomalydino(boxes_path, output_dir, device, *, display_range=None
 
             map_name = f"building_{box_id}_anomaly.npy"
             np.save(run_dir / map_name, anomaly_map)
+            mask = None
+            if mask_roofs and config.STAGE3_MASK_SOURCE == "sam_mask" and box.get("mask_path"):
+                try:
+                    mask = np.load(Path(boxes_path).parent / box["mask_path"], allow_pickle=False)
+                except FileNotFoundError:
+                    pass  # Use this building's polygon when its SAM file is missing.
             display_mask = project_anomaly(
                 scene_map, coverage, anomaly_map, crop_box,
                 box.get("rotated_corners") if mask_roofs else None,
+                mask=mask,
             )
             results.append({
                 **geometry,
@@ -189,7 +203,7 @@ def run_stage3_anomalydino(boxes_path, output_dir, device, *, display_range=None
     return report_path
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--boxes", type=Path, help="Immutable Stage 2 boxes.json; defaults to latest successful Stage 2 export")
     parser.add_argument("--output", type=Path, default=ROOT / config.STAGE3_OUTPUT_DIR)

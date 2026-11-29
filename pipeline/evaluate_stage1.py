@@ -12,7 +12,7 @@ from .images import find_image
 from .stage1 import REMOTE, STANDARD, SceneScorer, assess_pair
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--split", choices=("development", "heldout"), default="heldout")

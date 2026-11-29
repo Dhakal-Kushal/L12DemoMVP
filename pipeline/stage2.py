@@ -1,3 +1,5 @@
+from typing import Any, Iterator
+
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
 
 from .runs import new_run_id, source_hash
 from . import config
+from .prompts import expand_query
 from .geometry import (
     nms_and_pad_boxes, compute_rotated_box_corners,
     suppress_duplicate_outlines, suppress_nested_outlines,
@@ -21,7 +24,7 @@ CHECKPOINTS = {
 }
 
 
-def detection_regions(width, height, tile_size, overlap):
+def detection_regions(width: int, height: int, tile_size: int, overlap: float) -> Iterator[tuple[int, int, int, int]]:
     """Full image first, followed by evenly spaced overlapping tiles."""
     if not isinstance(tile_size, int) or tile_size < 0:
         raise ValueError("STAGE2_TILE_SIZE must be a nonnegative integer.")
@@ -33,7 +36,7 @@ def detection_regions(width, height, tile_size, overlap):
 
     stride = max(1, int(tile_size * (1 - overlap)))
 
-    def offsets(length):
+    def offsets(length: int) -> list[int]:
         span = max(0, length - tile_size)
         intervals = (span + stride - 1) // stride
         if intervals == 0:
@@ -46,10 +49,22 @@ def detection_regions(width, height, tile_size, overlap):
 
 
 @torch.inference_mode()
-def detect_region(image, region, query, processor, model, detector, threshold):
+def _owl_prompts(query: str) -> tuple[list[str], int]:
+    targets = expand_query(query) if config.STAGE2_EXPAND_PROMPTS else [query]
+    return targets + config.STAGE2_DISTRACTOR_QUERIES, len(targets)
+
+
+def detect_region(
+    image: Image.Image, region: tuple[int, int, int, int], query: str, processor: Any,
+    model: torch.nn.Module, detector: str, threshold: float,
+) -> list[tuple[list[float], float]]:
     left, top, right, bottom = region
     view = image if region == (0, 0, *image.size) else image.crop(region)
-    texts = [[query]] if detector == "owlv2" else query.strip().rstrip(".").lower() + "."
+    if detector == "owlv2":
+        prompts, num_targets = _owl_prompts(query)
+        texts = [prompts]
+    else:
+        texts = query.strip().rstrip(".").lower() + "."
     inputs = processor(text=texts, images=[view], return_tensors="pt").to(config.DEVICE)
     outputs = model(**inputs)
     sizes = [view.size[::-1]]
@@ -68,6 +83,9 @@ def detect_region(image, region, query, processor, model, detector, threshold):
         raise RuntimeError(f"{detector} returned a non-finite detection for region {region}.")
 
     detections = []
+    if detector == "owlv2" and config.STAGE2_DISTRACTOR_QUERIES:
+        target = result["labels"] < num_targets
+        boxes, scores = boxes[target], scores[target]
     for (x1, y1, x2, y2), score in zip(boxes.tolist(), scores.tolist()):
         # Leave cut-off roofs to overlapping tiles or the full scene. Real image edges are valid.
         if ((left > 0 and x1 <= 2) or (top > 0 and y1 <= 2)
@@ -80,7 +98,9 @@ def detect_region(image, region, query, processor, model, detector, threshold):
     return detections
 
 
-def run_stage2(before_img, after_img, before_path, after_path, user_query):
+def run_stage2(
+    before_img: Image.Image, after_img: Image.Image, before_path: Path | str, after_path: Path | str, user_query: str,
+) -> str:
     if before_img.size != after_img.size:
         raise ValueError(
             "Before and after images must have identical pixel dimensions to "
@@ -130,8 +150,9 @@ def run_stage2(before_img, after_img, before_path, after_path, user_query):
         outlines = segment_outlines(before_img, [raw_boxes[i] for i, _ in retained], config.DEVICE)
     else:
         before_np = np.asarray(before_img)
-        outlines = [(compute_rotated_box_corners(before_np, box["bbox_xyxy"]), None) for box in boxes]
-    for box, (corners, fallback_reason) in zip(boxes, outlines, strict=True):
+        outlines = [(compute_rotated_box_corners(before_np, box["bbox_xyxy"]), None, None) for box in boxes]
+    for box, (corners, fallback_reason, mask) in zip(boxes, outlines, strict=True):
+        box["_mask"] = mask
         if fallback_reason:
             box["outline_fallback"] = fallback_reason
         box["rotated_corners"] = [
@@ -146,8 +167,6 @@ def run_stage2(before_img, after_img, before_path, after_path, user_query):
                             max(xmax, max(xs)), max(ymax, max(ys))]
     boxes = suppress_duplicate_outlines(boxes, config.STAGE2_OUTLINE_IOU_THRESHOLD)
     boxes = suppress_nested_outlines(boxes, config.STAGE2_CONTAINMENT_THRESHOLD)
-    for index, box in enumerate(boxes):
-        box["box_id"] = index
     print(f"[{os.path.basename(before_path)}] {len(raw_boxes)} proposals from {len(regions)} views; "
           f"{len(retained)} after box NMS; {len(boxes)} after outline and containment filtering.")
     boxed_dir = Path(config.OUTPUT_DIR) / run_id
@@ -156,10 +175,23 @@ def run_stage2(before_img, after_img, before_path, after_path, user_query):
     json_dir.mkdir(parents=True)
     if source_hashes != [source_hash(path) for path in (before_path, after_path)]:
         raise ValueError("Source imagery changed during Stage 2. Run the pipeline again.")
+    for index, box in enumerate(boxes):
+        box["box_id"] = index
+        mask = box.pop("_mask")
+        box["mask_path"] = None
+        box["mask_area_px"] = None
+        if mask is not None:
+            filename = f"mask_{index}.npy"
+            np.save(json_dir / filename, mask, allow_pickle=False)
+            box["mask_path"] = filename
+            box["mask_area_px"] = int(np.count_nonzero(mask))
     metadata = {
         "run_id": run_id,
         "pair_id": config.PAIR_ID,
         "query": user_query,
+        "expanded_queries": (
+            _owl_prompts(user_query)[0] if detector == "owlv2" and config.STAGE2_EXPAND_PROMPTS else None
+        ),
         "threshold": threshold,
         "detector": checkpoint,
         "outline_method": method,

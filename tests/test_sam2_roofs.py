@@ -1,12 +1,41 @@
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
+import torch
+from PIL import Image
 
-from pipeline.sam2_roofs import mask_outline
+from pipeline.sam2_roofs import mask_outline, segment_outlines
 
 
 class SamOutlineTests(unittest.TestCase):
+    @patch("pipeline.sam2_roofs.Sam2Model.from_pretrained")
+    @patch("pipeline.sam2_roofs.Sam2Processor.from_pretrained")
+    def test_segment_outlines_returns_full_resolution_masks(self, load_processor, load_model):
+        image = Image.new("RGB", (40, 24))
+        prompts = [[8, 4, 25, 17], [1, 1, 7, 8]]
+        logits = torch.zeros(1, 2, 1, 4, 4)
+        model = load_model.return_value.to.return_value.eval.return_value
+        model.return_value.pred_masks = logits
+        masks = torch.zeros(2, 1, 24, 40, dtype=torch.bool)
+        masks[0, 0, 4:18, 8:26] = True
+        masks[0, 0, 10, 14] = False
+        processor = load_processor.return_value
+        processor.post_process_masks.return_value = [masks]
+
+        outlines = segment_outlines(image, prompts, "cpu")
+
+        processor.post_process_masks.assert_called_once_with(logits, [[24, 40]])
+        self.assertEqual(len(outlines), 2)
+        for index, item in enumerate(outlines):
+            self.assertIsInstance(item, tuple)
+            corners, reason, mask = item
+            self.assertEqual(len(corners), 4)
+            self.assertEqual(reason, [None, "empty_mask"][index])
+            self.assertEqual(mask.dtype, np.bool_)
+            np.testing.assert_array_equal(mask, masks[index, 0].numpy())
+
     def test_rotated_mask_uses_original_image_coordinates(self):
         points = cv2.boxPoints(((130, 65), (50, 24), 32))
         mask = np.zeros((110, 220), np.uint8)

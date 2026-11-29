@@ -5,7 +5,7 @@ import re
 EXTENSIONS = (".png", ".jpg", ".jpeg", ".tif", ".tiff")
 
 
-def available_pair_ids(image_dir):
+def available_pair_ids(image_dir: "pathlib.Path | str") -> list[int]:
     ids = {"before": set(), "after": set()}
     with os.scandir(image_dir) as entries:
         for entry in entries:
@@ -16,7 +16,7 @@ def available_pair_ids(image_dir):
     return sorted(ids["before"] & ids["after"])
 
 
-def find_image(image_dir, prefix, pair_id):
+def find_image(image_dir: "pathlib.Path | str", prefix: str, pair_id: int) -> str:
     stem = f"{prefix}{pair_id}"
     if os.path.isdir(image_dir):
         filenames = sorted(os.listdir(image_dir))

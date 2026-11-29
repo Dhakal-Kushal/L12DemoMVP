@@ -1,5 +1,7 @@
 """Scene relevance and visibility screening for a before/after pair."""
 
+from typing import Self
+
 import math
 from pathlib import Path
 
@@ -18,7 +20,7 @@ VISIBLE = (
 
 
 class SceneScorer:
-    def __init__(self, checkpoint, device):
+    def __init__(self: Self, checkpoint: str, device: str | torch.device) -> None:
         self.checkpoint = checkpoint
         self.device = device
         if checkpoint == STANDARD:
@@ -38,7 +40,7 @@ class SceneScorer:
         self.model.to(device).eval()
 
     @torch.inference_mode()
-    def scores(self, images, prompts):
+    def scores(self: Self, images: "list[PIL.Image.Image]", prompts: list[str]) -> torch.Tensor:
         if self.checkpoint == STANDARD:
             inputs = self.processor(images=images, text=prompts, padding=True,
                                     truncation=True, return_tensors="pt").to(self.device)
@@ -53,7 +55,9 @@ class SceneScorer:
         return logits.cpu()
 
 
-def assess_pair(scorer, images, query, margin):
+def assess_pair(
+    scorer: SceneScorer, images: "list[PIL.Image.Image]", query: str, margin: float,
+) -> list[tuple[bool, str]]:
     if not math.isfinite(margin) or margin <= 0:
         raise ValueError("STAGE1_REJECT_MARGIN must be finite and positive.")
     negatives = config.NEGATIVE_QUERIES
@@ -86,7 +90,9 @@ def assess_pair(scorer, images, query, margin):
     return decisions
 
 
-def run_stage1_clip(before_img, after_img, before_path, after_path, user_query):
+def run_stage1_clip(
+    before_img: "PIL.Image.Image", after_img: "PIL.Image.Image", before_path: Path | str, after_path: Path | str, user_query: str,
+) -> bool:
     scorer = SceneScorer(config.STAGE1_MODEL, config.DEVICE)
     print(f"Stage 1 pair {config.PAIR_ID}: {scorer.checkpoint}, reject margin {config.STAGE1_REJECT_MARGIN}")
     decisions = assess_pair(scorer, [before_img, after_img], user_query, config.STAGE1_REJECT_MARGIN)

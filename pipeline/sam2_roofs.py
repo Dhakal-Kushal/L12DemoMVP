@@ -1,5 +1,7 @@
 """Fit roof rectangles to box-prompted SAM 2 masks in original image coordinates."""
 
+from typing import Sequence
+
 import cv2
 import numpy as np
 import torch
@@ -8,7 +10,7 @@ from transformers import Sam2Model, Sam2Processor
 SAM2_CHECKPOINT = "facebook/sam2.1-hiera-tiny"
 
 
-def mask_outline(mask, prompt):
+def mask_outline(mask: np.ndarray, prompt: Sequence[float]) -> tuple[np.ndarray | list[list[float]], str | None]:
     x1, y1, x2, y2 = prompt
     fallback = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
     contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -31,16 +33,29 @@ def mask_outline(mask, prompt):
 
 
 @torch.inference_mode()
-def segment_outlines(image, prompts, device):
+def segment_outlines(
+    image: "PIL.Image.Image", prompts: Sequence[Sequence[float]], device: str | torch.device,
+) -> list[tuple[np.ndarray | list[list[float]], str | None, np.ndarray]]:
     if not prompts:
         return []
     processor = Sam2Processor.from_pretrained(SAM2_CHECKPOINT)
     model = Sam2Model.from_pretrained(SAM2_CHECKPOINT).to(device).eval()
+    return segment_with_model(image, prompts, device, processor, model)
+
+
+@torch.inference_mode()
+def segment_with_model(
+    image: "PIL.Image.Image", prompts: Sequence[Sequence[float]], device: str | torch.device,
+    processor: Sam2Processor, model: Sam2Model,
+) -> list[tuple[np.ndarray | list[list[float]], str | None, np.ndarray]]:
+    """Segment prompts using an already loaded SAM 2 processor and model."""
+    if not prompts:
+        return []
     pixels = processor(images=image, return_tensors="pt").pixel_values.to(device)
     embeddings = model.get_image_embeddings(pixels)
     sizes = [[image.height, image.width]]
     outlines = []
-    # Bound decoder and full-resolution mask memory independently of the roof count.
+    # Limit the number of prompts processed in one decoder call.
     for start in range(0, len(prompts), 4):
         batch = prompts[start:start + 4]
         inputs = processor(input_boxes=[batch], original_sizes=sizes, return_tensors="pt")
@@ -50,5 +65,7 @@ def segment_outlines(image, prompts, device):
             raise RuntimeError("SAM 2 returned non-finite mask logits.")
         masks = processor.post_process_masks(output.pred_masks.cpu(), sizes)[0]
         for prompt, mask in zip(batch, masks, strict=True):
-            outlines.append(mask_outline(mask.squeeze(0).numpy(), prompt))
+            binary_mask = mask.squeeze(0).numpy().astype(np.bool_, copy=False)
+            corners, reason = mask_outline(binary_mask, prompt)
+            outlines.append((corners, reason, binary_mask))
     return outlines

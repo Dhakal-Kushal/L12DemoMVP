@@ -1,16 +1,29 @@
+from typing import Any, Sequence
+
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 
-def project_anomaly(scene_map, coverage, anomaly_map, bounds, corners=None):
+def project_anomaly(
+    scene_map: np.ndarray, coverage: np.ndarray, anomaly_map: np.ndarray, bounds: tuple[int, int, int, int],
+    corners: Sequence[Sequence[float]] | np.ndarray | None = None, mask: np.ndarray | None = None,
+) -> str:
     xmin, ymin, xmax, ymax = bounds
     size = (xmax - xmin, ymax - ymin)
     projected = np.asarray(Image.fromarray(anomaly_map.astype(np.float32)).resize(
         size, Image.Resampling.BILINEAR
     ))
-    mask = np.ones(projected.shape, dtype=bool)
-    mask_type = "crop_rectangle"
-    if corners is not None:
+    if mask is not None:
+        if mask.shape == scene_map.shape:
+            mask = mask[ymin:ymax, xmin:xmax]
+        display = np.asarray(mask, dtype=bool)
+        if display.shape != projected.shape:
+            display = np.asarray(Image.fromarray(display).resize(size, Image.Resampling.NEAREST))
+        mask_type = "sam_mask"
+    else:
+        display = np.ones(projected.shape, dtype=bool)
+        mask_type = "crop_rectangle"
+    if mask is None and corners is not None:
         try:
             points = np.asarray(corners, dtype=float)
         except (TypeError, ValueError):
@@ -25,15 +38,18 @@ def project_anomaly(scene_map, coverage, anomaly_map, bounds, corners=None):
                 )
                 candidate = np.asarray(polygon) > 0
                 if candidate.any():
-                    mask = candidate
+                    display = candidate
                     mask_type = "roof_polygon"
     region = scene_map[ymin:ymax, xmin:xmax]
-    np.maximum(region, np.where(mask, projected, 0), out=region)
-    coverage[ymin:ymax, xmin:xmax] |= mask
+    np.maximum(region, np.where(display, projected, 0), out=region)
+    coverage[ymin:ymax, xmin:xmax] |= display
     return mask_type
 
 
-def render_heatmap(image, scene_map, coverage, buildings, display_range=None, *, run_id=None):
+def render_heatmap(
+    image: Image.Image, scene_map: np.ndarray, coverage: np.ndarray, buildings: Sequence[dict[str, Any]],
+    display_range: Sequence[float] | None = None, *, run_id: str | None = None,
+) -> tuple[Image.Image, dict[str, Any]]:
     values = scene_map[coverage]
     mode = "fixed" if display_range is not None else "scene_relative"
     if display_range is not None:
@@ -81,7 +97,7 @@ def render_heatmap(image, scene_map, coverage, buildings, display_range=None, *,
         candidates += [(x1, y) for y in range(0, image.height, max(1, height + 3))]
         rects = [(max(0, min(x, image.width - width)),
                   max(0, min(y, image.height - height))) for x, y in candidates]
-        def placement_cost(position):
+        def placement_cost(position: tuple[int, int]) -> tuple[int, int]:
             x, y = position
             overlap = sum(max(0, min(x + width, r[2]) - max(x, r[0])) *
                           max(0, min(y + height, r[3]) - max(y, r[1])) for r in occupied)

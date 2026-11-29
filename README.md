@@ -2,8 +2,6 @@
 
 The current script implements CLIP scene validation followed by before-image OWLv2 building detection, score-ranked non-maximum suppression (NMS), padding, and SAM 2 roof segmentation with an OpenCV rectangle fitted to each mask. Stage 2 filters boxes by size, keeps detections in descending confidence order, and suppresses a candidate if its IoU with any retained box exceeds `STAGE2_NMS_IOU_THRESHOLD` (default 0.50). It compares unpadded boxes, then pads each retained box by 10% per side. Matching polygons are projected onto the after image. Stage 3 scores each after-building crop against its matching before crop with AnomalyDINO and projects their heatmaps onto the full after scene.
 
-See [designReport.md](designReport.md) for the current architecture and proposed production deployment.
-
 ## Repository structure
 
 ```text
@@ -12,23 +10,30 @@ pipeline/
     __init__.py
     config.py
     images.py
+    prompts.py
     runs.py
     geometry.py
     heatmaps.py
+    sam2_roofs.py
     stage1.py
     stage2.py
     stage3.py
+    evaluate_stage1.py
+scripts/
+    tune_tiling.py
+tests/
+inputImages/
 ```
 
 `pipeline_stage1_2.py` coordinates the stages and remains the command-line entry point. Edit shared settings in `pipeline/config.py`. Image lookup lives in `images.py`, NMS and roof orientation in `geometry.py`, CLIP validation in `stage1.py`, OWLv2 detection and export in `stage2.py`, and paired anomaly assessment in `stage3.py`.
 
-Stages 1, 2, and 3 run in sequence from `main`. A future Stage 4 can be added as `pipeline/stage4.py` and called after Stage 3 returns its report path.
+Stages 1, 2, and 3 run in sequence from `main`. The tiling evaluator has its own command-line entry point.
 
 ## Setup after cloning
 
 Git shares source code and dependency declarations. It does not install Python packages or copy another developer's virtual environment. Each collaborator creates their own environment and installs `requirements.txt`.
 
-Use **Python 3.11**, matching the development environment. From the cloned repository directory, run the following in PowerShell. These commands call the environment's Python directly, so PowerShell script activation is unnecessary.
+Use **Python 3.11**. From the cloned repository directory, run the following in PowerShell. These commands call the environment's Python directly, so PowerShell script activation is unnecessary.
 
 ```powershell
 py -3.11 -m venv .venv
@@ -46,7 +51,7 @@ python3.11 -m venv .venv
 .venv/bin/python -m pip check
 ```
 
-The requirements pin the direct dependencies to versions observed in the current development environment. They are not a complete lock of transitive dependencies, and a fresh installation on every platform has not been validated. Record and review dependency changes together when Stage 3 introduces additional packages; avoid replacing this list with a freeze of an unrelated global environment.
+The requirements pin runtime packages, including the Hugging Face Hub client used by RemoteCLIP. The current local environment uses Python 3.13.3. A clean installation with the project's Python 3.11 target remains unverified. Install pytest separately using the instructions under Tests.
 
 For how pip installs requirements files, see the [pip user guide](https://pip.pypa.io/en/stable/user_guide/#requirements-files).
 
@@ -73,7 +78,7 @@ The second line should print `True` for CUDA operation. Merely changing `DEVICE`
 
 The sample images in `inputImages/` are tracked by Git and included when cloning the repository. Add additional shareable image pairs to this folder as needed; keep private imagery outside the repository.
 
-Name files `before<N>` and `after<N>` with a supported extension: `.png`, `.jpg`, `.jpeg`, `.tif`, or `.tiff`. At startup, select a complete pair by its numeric ID. Press Enter to use the displayed default, which is the configured `PAIR_ID` when available or the lowest available ID otherwise. Before/after images must have identical dimensions and represent spatially aligned tiles.
+Name files `before<N>` and `after<N>` with a supported extension such as `.png`, `.jpg`, `.jpeg`, `.tif`, or `.tiff`. Set `PAIR_ID` in `pipeline/config.py` to select the pair. Before/after images must have identical dimensions and represent spatially aligned tiles.
 
 Run from the repository root:
 
@@ -81,7 +86,7 @@ Run from the repository root:
 .\.venv\Scripts\python.exe pipeline_stage1_2.py
 ```
 
-Enter a target query at the prompt, or press Enter for the default building query. On the first run, Hugging Face downloads the the selected Stage 1, detector, segmenter, and Stage 3 checkpoint files as their stages are reached, requiring internet access and local storage. Package installation does not download these weights. Later runs normally reuse the local Hugging Face cache. Weights are not committed to Git.
+Enter a target query at the prompt, or press Enter for the default building query. On the first run, Hugging Face downloads the selected Stage 1, detector, segmenter, and Stage 3 checkpoint files as their stages are reached, requiring internet access and local storage. Package installation does not download these weights. Later runs normally reuse the local Hugging Face cache. Weights are not committed to Git.
 
 ### Stage 1 scene screening
 
@@ -97,6 +102,8 @@ In `pipeline/config.py`, the default detector is `STAGE2_DETECTOR = "owlv2"` wit
 
 SAM 2.1 Hiera Tiny encodes the full before image once and takes unpadded detector boxes as prompts. Stage 2 fits a rectangle to the largest exterior mask contour in source coordinates. Empty, degenerate, out-of-bounds and poorly aligned fits fall back to the detector rectangle; the exported box includes an `outline_fallback` reason. The before and after exports share the same final geometry. Stage 3 scores the padded rectangular crop and uses the outline for heatmap display.
 
+OWLv2 expands recognized building queries into overhead-specific target prompts when `STAGE2_EXPAND_PROMPTS` is enabled. It appends configured distractor prompts and discards proposals classified as distractors. The JSON preserves the original `query` and records the ordered OWLv2 prompts in `expanded_queries` when expansion is enabled.
+
 Stage 2 detects on the full before image and on overlapping tiles (default 512 pixels with at least 25% overlap). It skips tile proposals touching an internal crop edge, translates the remaining boxes into scene coordinates, and runs box NMS across all views. After fitting the rotated roof outlines, a second NMS pass drops lower-confidence outlines whose polygon IoU with a retained outline exceeds `STAGE2_OUTLINE_IOU_THRESHOLD` (default 0.70). The detector confidence cutoff defaults to 0.22. A final containment check flags outlines when at least 95% of the smaller outline lies inside the larger one (`STAGE2_CONTAINMENT_THRESHOLD`). It drops a surrounding box if it encloses two candidates sharing at most 10% of the smaller candidate's area. For other nested pairs it keeps the higher-scoring outline. Building IDs are assigned after filtering. To compare with a full-image pass, set `STAGE2_TILE_SIZE = 0` in `pipeline/config.py`.
 
 Stage 2 runs only if both images pass Stage 1. A successful Stage 2 writes:
@@ -104,9 +111,20 @@ Stage 2 runs only if both images pass Stage 1. A successful Stage 2 writes:
 - `boxedOutput/<run_id>/before<N>_boxed.png`
 - `boxedOutput/<run_id>/after<N>_boxed.png`
 - `stage2json/<run_id>/boxes.json`
+- `stage2json/<run_id>/mask_<box_id>.npy` for each retained SAM 2 detection. The JSON records the relative `mask_path` and `mask_area_px`. Otsu exports both fields as `null`.
 - `stage2json/latest.json` pointing to the latest successful Stage 2 export
 
 Outputs are ignored by Git. Stage 2 generates one shared run ID (`pair<N>_<date>_<time>_<microseconds>`) used by both stages. Repeated pipeline runs preserve earlier results. The latest pointer updates atomically only after Stage 2 writes all its outputs; rejected or failed runs leave it pointing to the previous successful Stage 2 run. This pointer does not indicate Stage 3 success. Both boxed scenes and the heatmap display the run ID and matching `B<id>` building labels. Compare outputs with the same run ID.
+
+### Manual tiling evaluation
+
+`scripts/tune_tiling.py` loads OWLv2 once and sweeps tile sizes and overlaps on the selected before images. It writes a CSV row per combination with tile count, raw proposals, box NMS survivors, outline NMS survivors when local SAM 2 weights are available, and elapsed time excluding model loading and image I/O. Tile counts exclude the full-image pass. Set the tile size to `0` to measure that pass on its own.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/tune_tiling.py --tile-sizes 0 384 512 --overlaps 0.20 0.25 --pairs 1 2 3
+```
+
+Omit the options for the full sweep. Use `--threshold` to override the configured OWLv2 cutoff and `--output` to choose a CSV path. The default output, `scripts/tiling_results.csv`, is ignored by Git. The results measure proposal counts and runtime. Comparing detection accuracy requires labeled buildings.
 
 ## Stage 3: paired building assessment and scene heatmap
 
@@ -134,7 +152,7 @@ stage3Heatmaps/
 
 Each building is cropped and assessed separately in memory. Raw anomaly maps are resized and projected back onto the after scene. Overlaps use the maximum anomaly value and are blended once. Individual crop PNGs are not saved; `.npy` files preserve the original maps and JSON preserves each raw score.
 
-`pipeline/heatmaps.py` handles visualization. By default, heatmap color is restricted to Stage 2's rotated roof polygons; missing or degenerate polygons fall back to crop rectangles. This only affects display, not inference or scores. Use `--show-context` to include the original padded rectangles, including possible rubble around the building.
+`pipeline/heatmaps.py` handles visualization. Heatmap color defaults to Stage 2's rotated roof polygons. Set `STAGE3_MASK_SOURCE = "sam_mask"` to use saved SAM masks, with per-building fallback to the polygon when the mask is missing. Missing or degenerate polygons fall back to crop rectangles. Inference always uses the full padded crop. Use `--show-context` to display that full crop with either mask source.
 
 All displayed buildings share one scale, derived from the 30th and 98th percentiles of the covered scene pixels. Values at or below the lower limit are transparent; higher values progress through yellow, orange, and red with opacity rising to 80%. A flat scene uses a conservative 0-to-at-least-1 fallback to avoid exaggerating tiny numerical differences. This is scene-relative contrast, not calibrated damage severity, and default colors are not directly comparable across scenes.
 
@@ -155,4 +173,13 @@ A report has status `completed`, `partial`, `failed`, or `empty`, with success/f
 
 For a tracked integration fixture, place a small image pair and its example JSON under `examples/`, with source paths adjusted to that fixture. There is no blanket ignore rule for image or JSON extensions, so those examples can be committed. Do not use the ignored runtime output folders for fixtures you intend to share.
 
-Virtual environments, private imagery, generated results, cached models, credentials, and editor preferences stay local. `.env.example` files can be committed with placeholder values. Docker containers and the React/backend stack described in the design report are future work and are not required to run this script.
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pytest
+.\.venv\Scripts\python.exe -m pytest tests/ -v
+```
+
+The tests use mocks and synthetic data. Pytest uses `.pytest_cache/` to remember information between runs, including which tests failed for `--lf`. Leftover `pytest-cache-files-*/` directories are temporary staging directories from cache setup. Both are ignored by Git and safe to delete when pytest is idle. To run without the cache, add `-p no:cacheprovider`.
+
+The local `documents/` folder and `AGENTS.md` are ignored by Git. Virtual environments, private imagery, generated results, cached models, credentials, and editor preferences stay local. `.env.example` files can be committed with placeholder values.

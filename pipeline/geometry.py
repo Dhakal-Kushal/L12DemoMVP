@@ -1,8 +1,10 @@
+from typing import Any, Sequence
+
 import cv2
 import numpy as np
 
 
-def box_iou(first, second):
+def box_iou(first: Sequence[float], second: Sequence[float]) -> float:
     width = max(0.0, min(first[2], second[2]) - max(first[0], second[0]))
     height = max(0.0, min(first[3], second[3]) - max(first[1], second[1]))
     intersection = width * height
@@ -11,7 +13,10 @@ def box_iou(first, second):
     return intersection / (first_area + second_area - intersection)
 
 
-def nms_and_pad_boxes(raw_boxes, scores, img_w, img_h, *, iou_threshold, pad_pct=0.10):
+def nms_and_pad_boxes(
+    raw_boxes: Sequence[Sequence[float]], scores: Sequence[float], img_w: int, img_h: int,
+    *, iou_threshold: float, pad_pct: float = 0.10,
+) -> list[tuple[int, list[float]]]:
     """Return (source index, padded box) pairs in descending confidence order."""
     if len(raw_boxes) != len(scores):
         raise ValueError("Each detection must have one score.")
@@ -36,7 +41,9 @@ def nms_and_pad_boxes(raw_boxes, scores, img_w, img_h, *, iou_threshold, pad_pct
     return retained
 
 
-def suppress_duplicate_outlines(boxes, iou_threshold):
+def suppress_duplicate_outlines(
+    boxes: Sequence[dict[str, Any]], iou_threshold: float,
+) -> list[dict[str, Any]]:
     """Keep the highest-scoring fitted polygons, using their actual intersection area."""
     if not 0.0 <= iou_threshold <= 1.0:
         raise ValueError("Outline IoU threshold must be between 0 and 1.")
@@ -57,7 +64,9 @@ def suppress_duplicate_outlines(boxes, iou_threshold):
     return retained
 
 
-def suppress_nested_outlines(boxes, containment_threshold):
+def suppress_nested_outlines(
+    boxes: Sequence[dict[str, Any]], containment_threshold: float,
+) -> list[dict[str, Any]]:
     """Prefer separate roofs inside a group box, then resolve nested pairs by score."""
     if not 0 < containment_threshold <= 1:
         raise ValueError("Containment threshold must be in (0, 1].")
@@ -94,7 +103,7 @@ def suppress_nested_outlines(boxes, containment_threshold):
     return [box for i, box in enumerate(ranked) if i in kept]
 
 
-def compute_rotated_box_corners(image_np, aabb):
+def compute_rotated_box_corners(image_np: np.ndarray, aabb: Sequence[float]) -> np.ndarray:
     h_img, w_img = image_np.shape[:2]
     bounds = np.asarray(aabb, dtype=np.float64)
     if bounds.shape != (4,) or not np.isfinite(bounds).all():
