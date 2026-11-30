@@ -17,6 +17,10 @@ pipeline/
     sam2_roofs.py
     stage1.py
     stage2.py
+    stage2_inputs.py
+    llava_context.py
+    stage4.py
+    weights/xbd_dinov2_after_only.json
     stage3.py
     evaluate_stage1.py
 scripts/
@@ -27,7 +31,7 @@ inputImages/
 
 `pipeline_stage1_2.py` coordinates the stages and remains the command-line entry point. Edit shared settings in `pipeline/config.py`. Image lookup lives in `images.py`, NMS and roof orientation in `geometry.py`, CLIP validation in `stage1.py`, OWLv2 detection and export in `stage2.py`, and paired anomaly assessment in `stage3.py`.
 
-Stages 1, 2, and 3 run in sequence from `main`. The tiling evaluator has its own command-line entry point.
+Stages 1 through 4 run in sequence. Pass `--pair N` to select a pair and `--skip-anomaly` for grading without a heatmap. The tiling evaluator has its own command-line entry point.
 
 ## Setup after cloning
 
@@ -172,6 +176,37 @@ These example limits are visualization settings, not validated intact/damaged th
 A report has status `completed`, `partial`, `failed`, or `empty`, with success/failure counts. Generated outputs are ignored by Git. Old run directories are retained, and the exact new report path is printed and returned by Stage 3.
 
 For a tracked integration fixture, place a small image pair and its example JSON under `examples/`, with source paths adjusted to that fixture. There is no blanket ignore rule for image or JSON extensions, so those examples can be committed. Do not use the ignored runtime output folders for fixtures you intend to share.
+
+## Stage 4 damage grading
+
+The grader uses DINOv2 Small image features from the after image, pooled over each Stage 2 footprint. It applies a four-class linear classifier trained on 1,259 labeled buildings from the local [xBD dataset](https://arxiv.org/abs/1911.09296). Damage grading uses the existing Python dependencies and can run on CPU. The DINOv2 weights are checked against the encoder fingerprint stored with the bundled classifier.
+
+The run writes `stage4grades/<run_id>/damage_grades.json`. Each building has a `box_id`, its original geometry, and a grade of **0 No visible damage**, **1 Minor damage**, **2 Major damage**, or **3 Destroyed**. Unusable crops receive `null` and a reason. All predictions are provisional and marked for review. The class scores are uncalibrated. The initial after-only model scored 0.367 macro-F1 on 407 xBD buildings from three held-out events with annotated footprints. OWLv2 detections have yet to be evaluated against labeled grade data.
+
+To rerun grading on the latest successful Stage 2 export:
+
+```powershell
+.\.venv\Scripts\python.exe -m pipeline.stage4 --output stage4grades/review
+```
+
+Use `--boxes` to select a specific Stage 2 `boxes.json` and `--device` to override the configured device. Use a new `--output` directory when regrading an existing run. Stage 4 checks the source image hashes and dimensions before scoring.
+
+## LLaVA chat for an assessment run
+
+Run the pipeline first and copy the run ID printed during the run. In a separate terminal command, start chat with that ID. For live answers, start Ollama locally and run `ollama pull llava` once if the model is missing.
+
+```powershell
+.\.venv\Scripts\python.exe -m pipeline.llava_context --run-id '<run_id>'
+```
+
+Chat uses the matching Stage 2 boxes and Stage 4 grades. It also includes anomaly scores when the matching Stage 3 report is available. It checks run IDs, building IDs, and source image hashes before opening a session. An assessment made with `--skip-anomaly` still supports chat with grades and images. Anomaly scores are shown as unavailable for that run.
+
+General questions send the labeled after-image overview and a list ordered by recorded grade. Questions naming one building, such as `What changed at building 9?`, send that building's before and after crops side by side. For focused questions, the terminal prints the recorded grade and review status before LLaVA's answer. LLaVA generates an explanation from the supplied evidence. The assessment reports remain the source for the grade and review status.
+
+Add `--dry-run` to inspect the prompt and image without accessing Ollama, or `-q "What changed at building 9?"` to ask a fixed question. Each chat saves its images, prompts, and answers in a separate session under `llavaContext/<run_id>/`.
+
+For a tracked integration fixture, place a small image pair and its example JSON under `examples/`, with source paths adjusted to that fixture. There is no blanket ignore rule for image or JSON extensions, so those examples can be committed. Do not use the ignored runtime output folders for fixtures you intend to share.
+
 
 ## Tests
 

@@ -4,6 +4,9 @@ IMAGE_DIR: str = "inputImages"
 OUTPUT_DIR: str = "boxedOutput"
 STAGE2_OUTPUT_DIR: str = "stage2json"
 STAGE3_OUTPUT_DIR: str = "stage3Heatmaps"
+STAGE4_OUTPUT_DIR: str = "stage4grades"
+OLLAMA_URL: str = "http://localhost:11434"
+LLAVA_MODEL: str = "llava"
 STAGE3_MASK_SOURCE: str = "polygon"  # or "sam_mask"
 
 

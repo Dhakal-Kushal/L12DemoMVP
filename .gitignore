@@ -25,6 +25,7 @@ dist/
 /stage2json/
 /stage3outputs/
 /stage3Heatmaps/
+/stage4grades/
 /llavaContext/
 
 # Local worktree used to review the main branch
