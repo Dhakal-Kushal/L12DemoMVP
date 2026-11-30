@@ -39,7 +39,7 @@ BUILDING_PATTERN = re.compile(r"\b(?:building|id|box)\s*#?\s*(\d+)\b", re.IGNORE
 ASSESSMENT_NOTE = (
     "Use the recorded Stage 4 grade and review status when asked about severity. Describe visible changes "
     "separately from the recorded assessment. The grade describes visible damage in this imagery. "
-    "The optional anomaly score measures how unusual the after crop looks compared with the before crop. "
+    "The optional anomaly score measures how unusual the after crop looks relative to the normal references used for this run. "
     "Lighting, shadows, and misalignment can affect it. Keep an unavailable grade or anomaly score unavailable. "
     "Do not convert scores to damage percentages, infer causes, or revise the recorded grade. "
     "Say when the image is too unclear for a visual observation."
@@ -69,24 +69,28 @@ def load_run(run_id):
     stage2 = read_stage2_export(boxes_path)
     if stage2["run_id"] != run_id:
         raise ValueError(f"Stage 2 export does not match the requested run: {boxes_path}")
-    grades = index_report(grades_path, "buildings", stage2)
+    if not grades_path.exists() and not anomalies_path.exists():
+        raise FileNotFoundError("No assessment reports for run " + run_id)
+    grades = index_report(grades_path, "buildings", stage2) if grades_path.exists() else {}
     anomalies = index_report(anomalies_path, "boxes", stage2) if anomalies_path.exists() else {}
     (_, before), (_, after) = load_source_images(stage2)
 
     buildings = []
     for box in stage2["after"]["boxes"]:
         box_id = box["box_id"]
-        assessment = grades[box_id]
-        grade = assessment["damage_grade"]
-        status = assessment["status"]
-        review = assessment["review_required"]
-        if grade is None:
-            valid_grade = status == "unable_to_assess"
-        else:
-            valid_grade = (status == "provisional" and type(grade) is int and 0 <= grade < len(LABELS)
-                           and assessment["damage_label"] == LABELS[grade])
-        if not valid_grade or type(review) is not bool:
-            raise ValueError(f"Invalid Stage 4 assessment for building {box_id}: {grades_path}")
+        grade = review = None
+        if grades:
+            assessment = grades[box_id]
+            grade = assessment["damage_grade"]
+            status = assessment["status"]
+            review = assessment["review_required"]
+            if grade is None:
+                valid_grade = status == "unable_to_assess"
+            else:
+                valid_grade = (status == "provisional" and type(grade) is int and 0 <= grade < len(LABELS)
+                               and assessment["damage_label"] == LABELS[grade])
+            if not valid_grade or type(review) is not bool:
+                raise ValueError(f"Invalid Stage 4 assessment for building {box_id}: {grades_path}")
         anomaly = anomalies.get(box_id, {})
         score = anomaly["anomaly_score"] if anomaly.get("status") == "completed" else None
         if score is not None and (type(score) not in (int, float) or not math.isfinite(score)):
@@ -167,21 +171,27 @@ def assessment_text(building):
     grade = building["damage_grade"]
     grade_text = "Unable to assess" if grade is None else f"Grade {grade} ({DISPLAY_LABELS[grade]}), provisional"
     review_text = "Review required" if building["review_required"] else "Review flag clear"
+    if building["review_required"] is None:
+        grade_text, review_text = "Grade unavailable", "No recorded review status"
     score = building["anomaly_score"]
     anomaly_text = "Anomaly score unavailable" if score is None else f"Anomaly score {score:.3f}"
     return f"{grade_text}. {review_text}. {anomaly_text}."
 
 
 def overview_context(buildings, width, height):
-    # Stage 4 severity determines the ordering. Unassessable buildings appear last.
+    # Prefer recorded severity when the run has grades.
     ranked = sorted(buildings, key=lambda b: (-(b["damage_grade"] if b["damage_grade"] is not None else -1), b["box_id"]))
+    order = "recorded grade"
+    if all(b["review_required"] is None for b in buildings):
+        ranked = sorted(buildings, key=lambda b: (b["anomaly_score"] is None, -(b["anomaly_score"] or 0), b["box_id"]))
+        order = "anomaly score"
     lines = [
         "You are helping assess building damage after a disaster from satellite imagery.",
         "The image is the after-disaster satellite view. Each detected building is outlined "
         "in yellow and labeled with its ID number in a black box.",
         ASSESSMENT_NOTE,
         "",
-        f"Buildings ordered by recorded grade, highest first ({len(buildings)} total):",
+        f"Buildings ordered by {order}, highest first ({len(buildings)} total):",
     ]
     lines += [
         f"- ID {b['box_id']} ({position_hint(b['bbox_xyxy'], width, height)}) — {assessment_text(b)}"
@@ -304,7 +314,7 @@ def main():
     try:
         before_img, after_img, buildings = load_run(args.run_id)
     except FileNotFoundError as error:
-        parser.error(f"Missing file for run {args.run_id}: {error.filename}. Complete the assessment first.")
+        parser.error(f"Cannot open run {args.run_id}: {error}")
     except (KeyError, TypeError, ValueError) as error:
         parser.error(f"Cannot load run {args.run_id}: {error}")
     if not buildings:
@@ -317,7 +327,8 @@ def main():
         questions = args.question
     elif args.dry_run:
         questions = [
-            "Which buildings have the highest recorded grades?",
+            ("Which buildings have the highest recorded grades?" if any(b["review_required"] is not None for b in buildings)
+             else "Which buildings have the highest anomaly scores?"),
             f"What changed at building {buildings[0]['box_id']}?",
         ]
     else:

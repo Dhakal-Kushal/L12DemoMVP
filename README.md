@@ -134,7 +134,7 @@ Omit the options for the full sweep. Use `--threshold` to override the configure
 
 After Stage 2 successfully writes its JSON, the entry script passes that exact output path to Stage 3. Stage 1 rejection or Stage 2 failure stops the chain. Stage 3 loads both original images and crops matching rectangles using the rounded, clipped `bbox_xyxy` coordinates. Model inputs retain Stage 2's padding and use original image pixels. Display masking is applied after inference.
 
-For each building, AnomalyDINO builds a reference bank from that building's before crop and scores its after crop. The encoder is loaded once; reference state is cleared for each building. This assumes the before image is undamaged and the source tiles are aligned. Raw anomaly scores are not damage probabilities or severity classifications.
+By default, for each building, AnomalyDINO builds a reference bank from that building's before crop and scores its after crop. The encoder is loaded once; reference state is cleared for each building. This assumes the before image is undamaged and the source tiles are aligned. Raw anomaly scores are not damage probabilities or severity classifications.
 
 To rerun Stage 3 separately against an existing export:
 
@@ -142,7 +142,7 @@ To rerun Stage 3 separately against an existing export:
 python -m pipeline.stage3 --boxes stage2json/<run_id>/boxes.json --output stage3Heatmaps/review
 ```
 
-Replace `<run_id>` with the actual folder name. Omitting `--boxes` selects the latest successful Stage 2 export. Existing Stage 3 run folders are never overwritten: to reassess the same export with different visualization settings, use another `--output` directory, as above. Older exports without a run ID or source hashes must be regenerated through Stage 2. The separate reference-directory argument is no longer needed. `--device` and `--output` can override defaults. Anomalib 2.7.0 and timm are included in `requirements.txt`; OpenCV headless supplies `cv2` for both stages.
+Replace `<run_id>` with the actual folder name. Omitting `--boxes` selects the latest successful Stage 2 export. Existing Stage 3 run folders are never overwritten: to reassess the same export with different visualization settings, use another `--output` directory, as above. Older exports without a run ID or source hashes must be regenerated through Stage 2. Both the main entry point and standalone Stage 3 accept `--shared-bank` for one bank of square before-image roof crops, or `--references DIR` for a bank of known-undamaged PNGs. Shared scoring averages the top 1% of anomaly-map values inside the footprint (box fallback for tiny fits) and records the whole-crop score, reference sources, after crop and local overlay. Paired mode retains its original score and rectangular crop. `--device` and `--output` can override defaults. Anomalib 2.7.0 and timm are included in `requirements.txt`; OpenCV headless supplies `cv2` for both stages.
 
 The configured `STAGE3_OUTPUT_DIR` defaults to `stage3Heatmaps/`. Each invocation uses the exact Stage 2 run ID:
 
@@ -154,7 +154,7 @@ stage3Heatmaps/
         building_0_anomaly.npy
 ```
 
-Each building is cropped and assessed separately in memory. Raw anomaly maps are resized and projected back onto the after scene. Overlaps use the maximum anomaly value and are blended once. Individual crop PNGs are not saved; `.npy` files preserve the original maps and JSON preserves each raw score.
+Each building is cropped and assessed separately in memory. Raw anomaly maps are resized and projected back onto the after scene. Overlaps use the maximum anomaly value and are blended once. In paired mode, individual crop PNGs are not saved; `.npy` files preserve the original maps and JSON preserves each raw score.
 
 `pipeline/heatmaps.py` handles visualization. Heatmap color defaults to Stage 2's rotated roof polygons. Set `STAGE3_MASK_SOURCE = "sam_mask"` to use saved SAM masks, with per-building fallback to the polygon when the mask is missing. Missing or degenerate polygons fall back to crop rectangles. Inference always uses the full padded crop. Use `--show-context` to display that full crop with either mask source.
 
@@ -199,14 +199,11 @@ Run the pipeline first and copy the run ID printed during the run. In a separate
 .\.venv\Scripts\python.exe -m pipeline.llava_context --run-id '<run_id>'
 ```
 
-Chat uses the matching Stage 2 boxes and Stage 4 grades. It also includes anomaly scores when the matching Stage 3 report is available. It checks run IDs, building IDs, and source image hashes before opening a session. An assessment made with `--skip-anomaly` still supports chat with grades and images. Anomaly scores are shown as unavailable for that run.
+Chat reads the matching Stage 2 boxes and at least one assessment report. Runs with only Stage 3 results support anomaly-ranked questions. Stage 4 grades take precedence for severity questions when available. It also includes anomaly scores when the matching Stage 3 report is available. It checks run IDs, building IDs, and source image hashes before opening a session. An assessment made with `--skip-anomaly` still supports chat with grades and images. Anomaly scores are shown as unavailable for that run.
 
 General questions send the labeled after-image overview and a list ordered by recorded grade. Questions naming one building, such as `What changed at building 9?`, send that building's before and after crops side by side. For focused questions, the terminal prints the recorded grade and review status before LLaVA's answer. LLaVA generates an explanation from the supplied evidence. The assessment reports remain the source for the grade and review status.
 
 Add `--dry-run` to inspect the prompt and image without accessing Ollama, or `-q "What changed at building 9?"` to ask a fixed question. Each chat saves its images, prompts, and answers in a separate session under `llavaContext/<run_id>/`.
-
-For a tracked integration fixture, place a small image pair and its example JSON under `examples/`, with source paths adjusted to that fixture. There is no blanket ignore rule for image or JSON extensions, so those examples can be committed. Do not use the ignored runtime output folders for fixtures you intend to share.
-
 
 ## Tests
 
@@ -217,4 +214,4 @@ For a tracked integration fixture, place a small image pair and its example JSON
 
 The tests use mocks and synthetic data. Pytest uses `.pytest_cache/` to remember information between runs, including which tests failed for `--lf`. Leftover `pytest-cache-files-*/` directories are temporary staging directories from cache setup. Both are ignored by Git and safe to delete when pytest is idle. To run without the cache, add `-p no:cacheprovider`.
 
-The local `documents/` folder and `AGENTS.md` are ignored by Git. Virtual environments, private imagery, generated results, cached models, credentials, and editor preferences stay local. `.env.example` files can be committed with placeholder values.
+The local `documents/` folder is ignored by Git. Virtual environments, private imagery, generated results, cached models, credentials, and editor preferences stay local. `.env.example` files can be committed with placeholder values.

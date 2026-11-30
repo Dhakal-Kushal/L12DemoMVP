@@ -7,7 +7,7 @@ import json
 import math
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageOps
 import numpy as np
 import torch
 
@@ -18,6 +18,7 @@ from .stage2_inputs import ROOT, latest_stage2_export, load_source_images, read_
 
 ENCODER = "vit_small_patch14_dinov2"
 IMAGE_SIZE = (252, 252)
+MIN_FOOTPRINT_FRACTION = 0.25
 
 
 def crop_bounds(bbox: Sequence[float], size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -34,8 +35,53 @@ def crop_bounds(bbox: Sequence[float], size: tuple[int, int]) -> tuple[int, int,
     return bounds
 
 
+def square_bounds(bounds: tuple[int, int, int, int], size: tuple[int, int]) -> tuple[int, int, int, int]:
+    # The encoder resizes to a fixed square, so square crops avoid distortion.
+    xmin, ymin, xmax, ymax = bounds
+    width, height = size
+    side = max(xmax - xmin, ymax - ymin)
+    if side > min(width, height):
+        return bounds
+    x0 = min(max(0, xmin - (side - (xmax - xmin)) // 2), width - side)
+    y0 = min(max(0, ymin - (side - (ymax - ymin)) // 2), height - side)
+    return (x0, y0, x0 + side, y0 + side)
+
+
+def center_square(image: Image.Image) -> Image.Image:
+    side = min(image.size)
+    left, top = (image.width - side) // 2, (image.height - side) // 2
+    return image.crop((left, top, left + side, top + side))
+
+
+def scoring_region(box: dict) -> tuple[str, list[tuple[float, float]]]:
+    xmin, ymin, xmax, ymax = box["bbox_xyxy"]
+    corners = np.asarray(box.get("rotated_corners", []), dtype=np.float64)
+    if corners.shape != (4, 2) or not np.isfinite(corners).all():
+        raise ValueError(f"Invalid Stage 2 rotated corners for box {box['box_id']}.")
+    xs, ys = corners.T
+    area = 0.5 * abs(np.dot(xs, np.roll(ys, 1)) - np.dot(ys, np.roll(xs, 1)))
+    if area < MIN_FOOTPRINT_FRACTION * (xmax - xmin) * (ymax - ymin):
+        return "box", [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
+    return "footprint", [tuple(point) for point in corners.tolist()]
+
+
+def region_mask(polygon: list[tuple[float, float]], crop_box: Sequence[int], shape: tuple[int, int]) -> np.ndarray:
+    x0, y0, x1, y1 = crop_box
+    mask = Image.new("L", (x1 - x0, y1 - y0), 0)
+    ImageDraw.Draw(mask).polygon([(x - x0, y - y0) for x, y in polygon], fill=255)
+    mask = np.asarray(mask.resize(shape[::-1], Image.Resampling.NEAREST)) > 0
+    return mask if mask.any() else np.ones(shape, dtype=bool)
+
+
+def mean_top1p(values: np.ndarray) -> float:
+    # Matches AnomalyDINO's image score: the mean of the highest 1% of values.
+    count = max(int(values.size * 0.01), 1)
+    return float(np.sort(values, axis=None)[-count:].mean())
+
+
 def run_stage3_anomalydino(
     boxes_path: Path | str, output_dir: Path | str, device: str | torch.device, *,
+    shared_bank: bool = False, reference_dir: Path | None = None,
     display_range: Sequence[float] | None = None, mask_roofs: bool = True,
 ) -> Path:
     if config.STAGE3_MASK_SOURCE not in ("polygon", "sam_mask"):
@@ -74,6 +120,33 @@ def run_stage3_anomalydino(
         rgb = torch.from_numpy(np.array(image.convert("RGB")))
         return preprocess(rgb.permute(2, 0, 1).unsqueeze(0).float().to(device) / 255.0)
 
+    shared = shared_bank or reference_dir is not None
+    reference_sources = []
+    if shared and boxes:
+        model.train()
+        model.feature_encoder.eval()
+        with torch.inference_mode():
+            if reference_dir is None:
+                if before_path == after_path:
+                    raise ValueError("The after image cannot supply normal references.")
+                for box in boxes:
+                    bounds = crop_bounds(box["bbox_xyxy"], before_img.size)
+                    model(tensor(before_img.crop(square_bounds(bounds, before_img.size))))
+                    reference_sources.append(f"{before_path.as_posix()}#box_{box['box_id']}")
+            else:
+                paths = sorted(path for path in Path(reference_dir).iterdir()
+                               if path.is_file() and path.suffix.lower() == ".png")
+                if not paths:
+                    raise ValueError(f"No reference PNGs found in {reference_dir}")
+                for path in paths:
+                    if path.resolve() == after_path:
+                        raise ValueError("The after image cannot supply normal references.")
+                    with Image.open(path) as image:
+                        model(tensor(center_square(image)))
+                    reference_sources.append(path.resolve().as_posix())
+            model.fit()
+            model.eval()
+
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     run_dir.mkdir()
@@ -86,21 +159,24 @@ def run_stage3_anomalydino(
             geometry = {"bbox_xyxy": box["bbox_xyxy"], "rotated_corners": box.get("rotated_corners")}
             try:
                 crop_box = crop_bounds(box["bbox_xyxy"], after_img.size)
-                before_crop = before_img.crop(crop_box)
+                if shared:
+                    crop_box = square_bounds(crop_box, after_img.size)
+                    region, polygon = scoring_region(box)
                 crop = after_img.crop(crop_box)
             except (KeyError, TypeError, ValueError, OverflowError) as error:
                 results.append({**geometry, "box_id": box_id, "status": "failed", "error": str(error)})
                 print(f"Box {box_id}: failed crop: {error}")
                 continue
 
-            model.embedding_store.clear()
-            model.memory_bank = model.memory_bank.new_empty(0)
             try:
-                model.train()
-                model.feature_encoder.eval()
-                model(tensor(before_crop))
-                model.fit()
-                model.eval()
+                if not shared:
+                    model.embedding_store.clear()
+                    model.memory_bank = model.memory_bank.new_empty(0)
+                    model.train()
+                    model.feature_encoder.eval()
+                    model(tensor(before_img.crop(crop_box)))
+                    model.fit()
+                    model.eval()
                 result = model(tensor(crop))
                 score = float(result.pred_score.item())
                 anomaly_map = result.anomaly_map.cpu().numpy().squeeze()
@@ -112,6 +188,21 @@ def run_stage3_anomalydino(
                 results.append({**geometry, "box_id": box_id, "status": "failed", "error": str(error)})
                 print(f"Box {box_id}: failed assessment: {error}")
                 continue
+
+            detail = {}
+            if shared:
+                detail = {"unmasked_anomaly_score": score, "scoring_region": region}
+                score = mean_top1p(anomaly_map[region_mask(polygon, crop_box, anomaly_map.shape)])
+                crop_name = f"box_{box_id}_after.png"
+                overlay_name = f"box_{box_id}_overlay.png"
+                crop.save(run_dir / crop_name)
+                heat = Image.fromarray((np.clip(anomaly_map, 0, 1) * 255).astype(np.uint8))
+                heat = ImageOps.colorize(heat, black="#111126", white="#fff12c", mid="#d04518")
+                overlay = Image.blend(crop, heat.resize(crop.size, Image.Resampling.BILINEAR), 0.45)
+                ImageDraw.Draw(overlay).polygon([(x - crop_box[0], y - crop_box[1])
+                                                  for x, y in polygon], outline="cyan", width=2)
+                overlay.save(run_dir / overlay_name)
+                detail.update(after_crop=crop_name, anomaly_overlay=overlay_name)
 
             map_name = f"building_{box_id}_anomaly.npy"
             np.save(run_dir / map_name, anomaly_map)
@@ -127,7 +218,7 @@ def run_stage3_anomalydino(
                 mask=mask,
             )
             results.append({
-                **geometry,
+                **geometry, **detail,
                 "box_id": box_id,
                 "status": "completed",
                 "crop_bbox_xyxy": crop_box,
@@ -158,7 +249,9 @@ def run_stage3_anomalydino(
             "after_image": after_path.as_posix(),
             "stage2_boxes": Path(boxes_path).resolve().as_posix(),
             "encoder": ENCODER,
-            "reference_mode": "matching_before_crop",
+            "reference_mode": ("external_pngs" if reference_dir is not None else
+                               "shared_before_crops" if shared else "matching_before_crop"),
+            "reference_images": reference_sources,
             "overlay_display_range": visualization["range"],
             "visualization": visualization,
             "roof_mask_requested": mask_roofs,
@@ -180,6 +273,8 @@ def main() -> None:
     parser.add_argument("--device", default=config.DEVICE)
     parser.add_argument("--display-range", type=float, nargs=2, metavar=("LOW", "HIGH"))
     parser.add_argument("--show-context", action="store_true")
+    parser.add_argument("--shared-bank", action="store_true", help="Fit one normal bank from before-image crops")
+    parser.add_argument("--references", type=Path, help="Fit a shared bank from undamaged PNG crops")
     args = parser.parse_args()
     if args.boxes is None:
         try:
@@ -187,6 +282,7 @@ def main() -> None:
         except FileNotFoundError as error:
             parser.error(str(error))
     run_stage3_anomalydino(args.boxes, args.output, args.device,
+                         shared_bank=args.shared_bank, reference_dir=args.references,
                          display_range=args.display_range, mask_roofs=not args.show_context)
 
 

@@ -53,7 +53,6 @@ dist/
 
 # Local project documents and agent configuration
 /documents/
-/AGENTS.md
 
 # Editor, operating system, and runtime files
 .vscode/

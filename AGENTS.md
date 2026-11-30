@@ -13,17 +13,17 @@ This is a **satellite damage assessment pipeline** that processes before/after i
 1. **Stage 1** — CLIP-based scene screening (relevance + cloud rejection)
 2. **Stage 2** — OWLv2 building detection → SAM 2 roof segmentation → NMS filtering
 3. **Stage 3** — AnomalyDINO per-building damage scoring + heatmap visualization
-4. **Stage 4** ? provisional xBD damage grading from after-image footprints
+4. **Stage 4** - provisional xBD damage grading from after-image footprints
 
-**Language:** Python 3.11  
+**Language:** Python 3.11
 Pipeline function signatures and configuration constants carry Python 3.11 type annotations.
-**Framework:** PyTorch + Hugging Face Transformers  
+**Framework:** PyTorch + Hugging Face Transformers
 **Entry point:** `pipeline_stage1_2.py`
 
 ## Repository layout
 
 ```
-pipeline_stage1_2.py          # CLI entry point — runs Stage 1 → 2 → 3
+pipeline_stage1_2.py          # CLI entry point — runs Stages 1 through 4
 pipeline/
     __init__.py               # Package marker (empty)
     config.py                 # All tunable parameters (thresholds, paths, model names, device)
@@ -39,13 +39,14 @@ pipeline/
     stage2_inputs.py          # Shared export and source validation
     llava_context.py          # Run-specific Ollama chat and offline dry run
     weights/                  # Bundled xBD classifier head
-    stage3.py                 # AnomalyDINO anomaly scoring (run_stage3_anomalydino)
+    stage3.py                 # Paired or shared-reference AnomalyDINO scoring
     evaluate_stage1.py        # Stage 1 accuracy evaluation harness
 scripts/
     tune_tiling.py            # Manual OWLv2 tiling evaluation on before images
     tiling_results.csv        # [gitignored] Default evaluation output
 tests/
     test_geometry.py          # Synthetic IoU, NMS, containment, padding, and rotated-roof fitting tests
+    test_assessment_chat.py   # Report joins, optional grades and mismatched IDs
     test_heatmaps.py          # SAM display mask alignment and resizing
     test_prompts.py           # Concept expansion and fallback behavior
     test_sam2_roofs.py        # Rectangle fitting, fallback cases, and full-resolution SAM mask returns
@@ -54,6 +55,8 @@ tests/
 inputImages/                  # Tracked sample image pairs (before1-3.png, after1-3.png)
 boxedOutput/                  # [gitignored] Stage 2 annotated detection images
 stage2json/                   # [gitignored] Stage 2 JSON exports and per-box SAM mask files
+stage4grades/                 # [gitignored] Per-run provisional grades
+llavaContext/                 # [gitignored] Per-run chat sessions
 stage3Heatmaps/               # [gitignored] Stage 3 anomaly heatmaps and reports
 documents/                    # [gitignored] Local transcript and analysis report
 requirements.txt              # Nine runtime pins, including the Hugging Face Hub client for RemoteCLIP
@@ -134,7 +137,7 @@ All tunable parameters are in `pipeline/config.py` as module-level constants. Ke
 
 3. **Source image integrity is enforced.** Stage 2 hashes source files at start and end, and Stage 3 re-verifies hashes before loading models. Do not modify images between stages.
 
-4. **Run IDs are immutable identifiers.** Format: `pair<N>_<YYYYMMDD>_<HHMMSS>_<microseconds>`. They link Stage 2 and Stage 3 outputs. Never reuse or fabricate run IDs.
+4. **Run IDs are immutable identifiers.** Format: `pair<N>_<YYYYMMDD>_<HHMMSS>_<microseconds>`. They link Stage 2, Stage 3, Stage 4 and chat outputs. Never reuse or fabricate run IDs.
 
 5. **Stage 3 never overwrites existing run directories.** It raises `FileExistsError` if the output directory already exists. Use `--output` to specify an alternate directory for reruns.
 
@@ -142,7 +145,7 @@ All tunable parameters are in `pipeline/config.py` as module-level constants. Ke
 
 7. **Anomaly scores are raw model outputs, not calibrated probabilities.** Do not threshold them as damage/no-damage without calibration on labeled data.
 
-8. **Display masking affects visualization only.** The model always scores the full padded crop. Stage 3 defaults to roof polygons. In SAM mode it uses each building's Stage 2 mask when available and falls back to the polygon when the mask path or file is missing. `--show-context` displays the full crop for either source.
+8. **Display masking affects visualization only.** Paired mode scores the full crop. Optional shared-bank mode uses square crops and aggregates the top 1% inside the scoring footprint, independent of the display mask. Stage 3 defaults to roof polygons. In SAM mode it uses each building's Stage 2 mask when available and falls back to the polygon when the mask path or file is missing. `--show-context` displays the full crop for either source.
 
 ## Module dependency graph
 
@@ -158,10 +161,10 @@ pipeline_stage1_2.py
   │     ├── pipeline.runs
   │     ├── pipeline.geometry
   │     └── pipeline.sam2_roofs (lazy import)
-  └── pipeline.stage3
-        ├── pipeline.config
-        ├── pipeline.runs
-        └── pipeline.heatmaps
+  +-- pipeline.stage3 (config, stage2_inputs, heatmaps)
+  +-- pipeline.stage4 (config, stage2_inputs, classifier weights)
+
+pipeline.llava_context reads Stage 2 and the available Stage 3/4 reports.
 ```
 
 ## Key functions by module
@@ -190,7 +193,7 @@ pipeline_stage1_2.py
 
 ### pipeline/stage3.py
 - `crop_bounds(bbox, size)` — Validates and clips bounding box to image dimensions
-- `run_stage3_anomalydino(boxes_path, output_dir, device, *, display_range, mask_roofs)` — Full Stage 3; returns `report_path`
+- `run_stage3_anomalydino(boxes_path, output_dir, device, *, display_range, mask_roofs, shared_bank, reference_dir)` — Full Stage 3; returns `report_path`
 
 ### pipeline/sam2_roofs.py
 - `segment_with_model(image, prompts, device, processor, model)` shares segmentation logic with the evaluator so it can reuse the loaded SAM model.
@@ -290,8 +293,11 @@ For each completed building, `display_mask` records the applied shape as `sam_ma
 | 2 | OWLv2 | `google/owlv2-base-patch16-ensemble` | Zero-shot building detection |
 | 2 | Grounding DINO | `IDEA-Research/grounding-dino-tiny` | Alternative detector |
 | 2 | SAM 2.1 Hiera Tiny | `facebook/sam2.1-hiera-tiny` | Roof mask segmentation |
-| 3 | AnomalyDINO | DINOv2 ViT-S/14 via anomalib | Paired anomaly scoring |
+| 3 | AnomalyDINO | DINOv2 ViT-S/14 via anomalib | Paired or shared anomaly scoring |
+| 4 | Supervised xBD linear classifier | Bundled head with DINOv2 Small | Provisional four-grade assessment |
 
 ## Grading and assessment chat
 
-Stage 4 receives the verified Stage 2 export. The entry point accepts --pair and --skip-anomaly. Both paths enforce the Stage 1 gate. run_damage_grading writes stage4grades/<run_id>/damage_grades.json with provisional grades 0?3, review flags and source hashes. Unassessable roofs receive a null grade. Stage 4 uses the bundled xBD linear classifier on DINOv2 Small after-image features. STAGE4_OUTPUT_DIR controls its destination. python -m pipeline.llava_context --run-id RUN_ID opens assessment chat. --dry-run saves prompts and images offline. OLLAMA_URL and LLAVA_MODEL select the chat service.
+Stage 4 receives the verified Stage 2 export. The entry point accepts --pair and --skip-anomaly. Both paths enforce the Stage 1 gate. run_damage_grading writes stage4grades/<run_id>/damage_grades.json with provisional grades 0-3, review flags and source hashes. Unassessable roofs receive a null grade. Stage 4 uses the bundled xBD linear classifier on DINOv2 Small after-image features. STAGE4_OUTPUT_DIR controls its destination. python -m pipeline.llava_context --run-id RUN_ID opens assessment chat. --dry-run saves prompts and images offline. OLLAMA_URL and LLAVA_MODEL select the chat service.
+
+Both the entry point and standalone Stage 3 accept --shared-bank (before crops) and --references DIR (external normal PNGs). Default paired behavior is unchanged. Shared reports list reference images, per-building scoring regions, unmasked scores and per-crop visualizations. All scoring modes preserve run identity, source checks, scene overlays and display masks. Chat accepts grades, anomaly results or both from the same run.

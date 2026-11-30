@@ -1,3 +1,4 @@
+from pathlib import Path
 import argparse
 import os
 import sys
@@ -17,7 +18,11 @@ def main():
     parser = argparse.ArgumentParser(description="Detect buildings and grade visible damage in an aligned image pair.")
     parser.add_argument("--pair", type=int, default=config.PAIR_ID, help="Image pair number (default: %(default)s)")
     parser.add_argument("--skip-anomaly", action="store_true", help="Skip the Stage 3 heatmap and run damage grading")
+    parser.add_argument("--shared-bank", action="store_true", help="Fit one normal bank from before-image crops")
+    parser.add_argument("--references", type=Path, help="Fit a shared bank from undamaged PNG crops")
     args = parser.parse_args()
+    if args.skip_anomaly and (args.references or args.shared_bank):
+        parser.error("Reference selection requires Stage 3.")
     if args.pair < 0:
         parser.error("--pair must be nonnegative")
     config.PAIR_ID = args.pair
@@ -50,7 +55,8 @@ def main():
     print("Stage 1 Verdict: USABLE. Proceeding to Stage 2.")
     boxes_path = run_stage2_owlv2(before_img, after_img, before_path, after_path, user_query)
     if not args.skip_anomaly:
-        run_stage3_anomalydino(boxes_path, config.STAGE3_OUTPUT_DIR, config.DEVICE)
+        run_stage3_anomalydino(boxes_path, config.STAGE3_OUTPUT_DIR, config.DEVICE,
+                               shared_bank=args.shared_bank, reference_dir=args.references)
     run_damage_grading(boxes_path, config.STAGE4_OUTPUT_DIR, config.DEVICE)
 
 
