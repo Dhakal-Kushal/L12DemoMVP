@@ -11,6 +11,7 @@ htmlcov/
 
 # Local Python environments and packaging artifacts
 .venv/
+.venv-eval/
 venv/
 env/
 .env/

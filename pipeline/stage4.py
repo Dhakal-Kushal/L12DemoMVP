@@ -12,12 +12,11 @@ import torch
 from torch.nn.functional import normalize
 
 from . import config
+from .config import DISPLAY_LABELS, LABELS
 from .stage2_inputs import ROOT, latest_stage2_export, load_source_images, read_stage2_export
 
 
 CLASSIFIER_PATH = Path(__file__).with_name("weights") / "xbd_dinov2_after_only.json"
-LABELS = ("no-damage", "minor-damage", "major-damage", "destroyed")
-DISPLAY_LABELS = ("No visible damage", "Minor damage", "Major damage", "Destroyed")
 ENCODER = "vit_small_patch14_dinov2"
 IMAGE_SIZE = 252
 PATCH_SIZE = 14

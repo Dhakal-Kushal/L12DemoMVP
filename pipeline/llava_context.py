@@ -26,10 +26,9 @@ from tempfile import mkdtemp
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from . import config
+from .config import DISPLAY_LABELS, LABELS
 from .runs import validate_run_id
-from .stage2_inputs import ROOT, load_source_images, read_stage2_export
-from .stage3 import crop_bounds
-from .stage4 import DISPLAY_LABELS, LABELS
+from .stage2_inputs import ROOT, crop_bounds, load_source_images, read_stage2_export
 
 
 OUTLINE = "#ffe600"
@@ -289,6 +288,19 @@ def focus_building(question, buildings):
     raise ValueError(f"Question names building {box_id}, but the valid IDs are {valid}.")
 
 
+def build_turn(overview_path, before_img, after_img, buildings, building, question, history=()):
+    """Build the same model input for interactive chat and evaluation."""
+    width, height = after_img.size
+    if building is None:
+        image_path = overview_path
+        context = overview_context(buildings, width, height)
+    else:
+        image_path = overview_path.with_name(f"building_{building['box_id']}.png")
+        build_closeup(before_img, after_img, building).save(image_path)
+        context = closeup_context(building, width, height)
+    return chat_messages(context, question, image_path, history), image_path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run-id", required=True, help="Run ID printed by the completed assessment pipeline.")
@@ -310,8 +322,6 @@ def main():
     if not buildings:
         print(f"Run {args.run_id} contains no detected buildings.")
         return
-    width, height = after_img.size
-
     interactive = not args.question and not args.dry_run
     if args.question:
         questions = args.question
@@ -341,14 +351,7 @@ def main():
                 raise
             print(error)
             continue
-        if building is None:
-            image_path = overview_path
-            context = overview_context(buildings, width, height)
-        else:
-            image_path = output_dir / f"building_{building['box_id']}.png"
-            build_closeup(before_img, after_img, building).save(image_path)
-            context = closeup_context(building, width, height)
-        messages = chat_messages(context, question, image_path, history)
+        messages, image_path = build_turn(overview_path, before_img, after_img, buildings, building, question, history)
         prompt_path = output_dir / f"turn_{turn}_prompt.txt"
         prompt_path.write_text(render_messages(messages) + "\n", encoding="utf-8")
         if args.dry_run:

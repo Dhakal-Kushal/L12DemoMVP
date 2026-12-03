@@ -10,25 +10,11 @@ import torch
 
 from . import config
 from .heatmaps import project_anomaly, render_heatmap
-from .stage2_inputs import ROOT, latest_stage2_export, load_source_images, read_stage2_export
+from .stage2_inputs import ROOT, crop_bounds, latest_stage2_export, load_source_images, read_stage2_export
 
 
 ENCODER = "vit_small_patch14_dinov2"
 IMAGE_SIZE = (252, 252)
-
-
-def crop_bounds(bbox, size):
-    xmin, ymin, xmax, ymax = bbox
-    if not all(math.isfinite(value) for value in bbox) or xmin >= xmax or ymin >= ymax:
-        raise ValueError(f"Invalid Stage 2 bounding box: {bbox}")
-    width, height = size
-    bounds = (
-        max(0, math.floor(xmin)), max(0, math.floor(ymin)),
-        min(width, math.ceil(xmax)), min(height, math.ceil(ymax)),
-    )
-    if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
-        raise ValueError(f"Stage 2 bounding box lies outside the image: {bbox}")
-    return bounds
 
 
 def run_stage3_anomalydino(boxes_path, output_dir, device, *, display_range=None, mask_roofs=True):

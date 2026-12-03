@@ -175,6 +175,8 @@ General questions send the labeled after-image overview and a list ordered by re
 
 Add `--dry-run` to inspect the prompt and image without accessing Ollama, or `-q "What changed at building 9?"` to ask a fixed question. Each chat saves its images, prompts, and answers in a separate session under `llavaContext/<run_id>/`.
 
+Run the [DeepEval regression suite](evals/README.md) to check LLaVA's answers about an existing assessment run. It covers grades, anomaly scores, review briefs, before/after observations, and questions that exceed what the evidence supports.
+
 For a tracked integration fixture, place a small image pair and its example JSON under `examples/`, with source paths adjusted to that fixture. There is no blanket ignore rule for image or JSON extensions, so those examples can be committed. Do not use the ignored runtime output folders for fixtures you intend to share.
 
 Virtual environments, private imagery, generated results, cached models, credentials, and editor preferences stay local. `.env.example` files can be committed with placeholder values. Docker containers and the React/backend stack described in the design report are future work and are not required to run this script.

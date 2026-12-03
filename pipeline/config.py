@@ -6,6 +6,10 @@ STAGE2_OUTPUT_DIR = "stage2json"
 STAGE3_OUTPUT_DIR = "stage3Heatmaps"
 STAGE4_OUTPUT_DIR = "stage4grades"
 
+# Ordered by Stage 4 grade index.
+LABELS = ("no-damage", "minor-damage", "major-damage", "destroyed")
+DISPLAY_LABELS = ("No visible damage", "Minor damage", "Major damage", "Destroyed")
+
 
 NEGATIVE_QUERIES = [
     "dense white clouds obscuring the ground",
