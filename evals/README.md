@@ -48,16 +48,18 @@ The candidate defaults to the app's `config.LLAVA_MODEL` (`llava`, currently the
 
 Use `--case paired-visual` for a focused run. Repeat `--case` to select multiple cases. The recorded and missing anomaly cases run only when their respective records exist. Each LLaVA question starts with empty chat history. The visual case uses one side-by-side image, matching the chat's existing input.
 
-DeepEval G-Eval uses a fixed rubric and a starting pass threshold of 0.8 out of 1. The unknown-building case uses a deterministic routing check. This is a regression baseline. Review borderline scores and any visual claims against the saved crop before interpreting a failure or using a score as a release gate. A small local judge can overlook incorrect facts or disagree with a human about subtle features.
+DeepEval G-Eval applies a fixed rubric. Text answers use a starting pass threshold of 0.8 out of 1. The unknown-building case uses a deterministic routing check. The visual score is advisory and the report marks it `needs-review` so a person can compare the individual claims with the crop. A small local judge can overlook incorrect facts or disagree with a human about subtle features.
 
 ## Results
 
-Each execution writes a new `llavaContext/evals/<run_id>/eval-*/` directory with the prompts, exact model images, and `report.json`. The report includes expected and actual answers, metric scores and reasons, selected building IDs, file hashes, and response latency. Skipped cases retain their reason. Exit code 0 means no failures, 1 means a scored or routing failure, and 2 means an input, setup, inference, or scoring error. Generated assets and reports stay in the ignored `llavaContext/` directory.
+Each execution writes a new `llavaContext/evals/<run_id>/eval-*/` directory with the prompts, exact model images, and `report.json`. The report includes expected and actual answers, metric scores and reasons, selected building IDs, file hashes, and response latency. Skipped cases retain their reason. Exit code 0 means no automated failures, 1 means a scored or routing failure, and 2 means an input, setup, inference, or scoring error. Generated assets and reports stay in the ignored `llavaContext/` directory.
 
 ### Initial Pair 3 run
 
 On the saved Pair 3 assessment, `llava:latest` (7B Q4_0, digest prefix `8dd30f6b0cb1`) correctly identified both buildings tied for the highest recorded grade. It reported seven grade-0 and four grade-1 buildings. The Stage 4 report contained eight and two, respectively. In the before/after crop, the bright roof was no longer visible in the after image. LLaVA also reported damage to windows and doors that the crop did not resolve.
 
-The Qwen3-VL judge recorded three passes and seven failures across the ten applicable cases, including the routing check. Review of the answers found a false failure on the damage-percentage question. LLaVA gave no percentage and explained the evidence limit. This was one saved assessment, so the scores are for regression triage.
+With the revised rubric, five text and routing checks passed, four text checks were flagged, and the missing-anomaly case was skipped. A separate run without Stage 3 exercised the missing-anomaly case. An earlier judge configuration accepted the visual answer even though the crop did not support its window and door claims. That led to the visual review requirement. This was a pilot on one sample pair, so the results are for regression triage.
 
-References: [DeepEval G-Eval](https://deepeval.com/docs/metrics-llm-evals), [DeepEval image test cases](https://deepeval.com/docs/evaluation-test-cases#including-images), [Ollama LLaVA model tags](https://ollama.com/library/llava/tags).
+### References
+
+[DeepEval G-Eval](https://deepeval.com/docs/metrics-llm-evals), [DeepEval image test cases](https://deepeval.com/docs/evaluation-test-cases#including-images), [Ollama LLaVA model tags](https://ollama.com/library/llava/tags).
