@@ -18,12 +18,12 @@ This is a **satellite damage assessment pipeline** that processes before/after i
 **Language:** Python 3.11
 Pipeline function signatures and configuration constants carry Python 3.11 type annotations.
 **Framework:** PyTorch + Hugging Face Transformers
-**Entry point:** `pipeline_stage1_2.py`
+**Entry point:** `main.py`
 
 ## Repository layout
 
 ```
-pipeline_stage1_2.py          # CLI entry point — runs Stages 1 through 4
+main.py                       # CLI entry point — runs Stages 1 through 4
 pipeline/
     __init__.py               # Package marker (empty)
     config.py                 # All tunable parameters (thresholds, paths, model names, device)
@@ -81,7 +81,7 @@ Model weights (RemoteCLIP, OWLv2, SAM 2, AnomalyDINO/DINOv2) are downloaded from
 
 ```bash
 # Full pipeline (interactive pair selection and target query)
-.\.venv\Scripts\python.exe pipeline_stage1_2.py
+.\.venv\Scripts\python.exe main.py
 
 # Stage 1 evaluation
 .\.venv\Scripts\python.exe -m pipeline.evaluate_stage1
@@ -152,7 +152,7 @@ All tunable parameters are in `pipeline/config.py` as module-level constants. Ke
 ## Module dependency graph
 
 ```
-pipeline_stage1_2.py
+main.py
   ├── pipeline.config
   ├── pipeline.images
   ├── pipeline.stage1

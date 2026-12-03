@@ -5,7 +5,7 @@ The current script implements CLIP scene validation followed by before-image OWL
 ## Repository structure
 
 ```text
-pipeline_stage1_2.py
+main.py
 pipeline/
     __init__.py
     config.py
@@ -29,7 +29,7 @@ tests/
 inputImages/
 ```
 
-`pipeline_stage1_2.py` coordinates the stages and remains the command-line entry point. Edit shared settings in `pipeline/config.py`. Image lookup lives in `images.py`, NMS and roof orientation in `geometry.py`, CLIP validation in `stage1.py`, OWLv2 detection and export in `stage2.py`, and paired anomaly assessment in `stage3.py`.
+`main.py` coordinates the stages and remains the command-line entry point. Edit shared settings in `pipeline/config.py`. Image lookup lives in `images.py`, NMS and roof orientation in `geometry.py`, CLIP validation in `stage1.py`, OWLv2 detection and export in `stage2.py`, and paired anomaly assessment in `stage3.py`.
 
 Stages 1 through 4 run in sequence. The terminal prompts for an image pair unless you pass `--pair N`. Use `--skip-anomaly` for grading without a heatmap. The tiling evaluator has its own command-line entry point.
 
@@ -92,7 +92,7 @@ Name files `before<N>` and `after<N>` with a supported extension such as `.png`,
 Run from the repository root:
 
 ```powershell
-.\.venv\Scripts\python.exe pipeline_stage1_2.py
+.\.venv\Scripts\python.exe main.py
 ```
 
 Enter a target query at the prompt, or press Enter for the default building query. On the first run, Hugging Face downloads the selected Stage 1, detector, segmenter, and Stage 3 checkpoint files as their stages are reached, requiring internet access and local storage. Package installation does not download these weights. Later runs normally reuse the local Hugging Face cache. The Stage 4 classifier head is bundled in `pipeline/weights/`.
