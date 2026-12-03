@@ -1,6 +1,6 @@
 # Satellite Damage Assessment Pipeline
 
-The current script implements CLIP scene validation followed by before-image OWLv2 building detection, score-ranked non-maximum suppression (NMS), padding, and SAM 2 roof segmentation with an OpenCV rectangle fitted to each mask. Stage 2 filters boxes by size, keeps detections in descending confidence order, and suppresses a candidate if its IoU with any retained box exceeds `STAGE2_NMS_IOU_THRESHOLD` (default 0.50). It compares unpadded boxes, then pads each retained box by 10% per side. Matching polygons are projected onto the after image. Stage 3 scores each after-building crop against its matching before crop with AnomalyDINO and projects their heatmaps onto the full after scene.
+The current script implements CLIP scene validation followed by before-image OWLv2 building detection, score-ranked non-maximum suppression (NMS), padding, and SAM 2 roof segmentation with an OpenCV rectangle fitted to each mask. Stage 2 filters boxes by size, keeps detections in descending confidence order, and suppresses a candidate if its IoU with any retained box exceeds `STAGE2_NMS_IOU_THRESHOLD` (default 0.50). It compares unpadded boxes, then pads each retained box by 10% per side. Matching polygons are projected onto the after image. Stage 3 scores each after-building crop against its matching before crop with AnomalyDINO and projects their heatmaps onto the full after scene. Stage 4 assigns a provisional xBD damage grade to each assessable footprint using the after image.
 
 ## Repository structure
 
@@ -31,7 +31,7 @@ inputImages/
 
 `pipeline_stage1_2.py` coordinates the stages and remains the command-line entry point. Edit shared settings in `pipeline/config.py`. Image lookup lives in `images.py`, NMS and roof orientation in `geometry.py`, CLIP validation in `stage1.py`, OWLv2 detection and export in `stage2.py`, and paired anomaly assessment in `stage3.py`.
 
-Stages 1 through 4 run in sequence. Pass `--pair N` to select a pair and `--skip-anomaly` for grading without a heatmap. The tiling evaluator has its own command-line entry point.
+Stages 1 through 4 run in sequence. The terminal prompts for an image pair unless you pass `--pair N`. Use `--skip-anomaly` for grading without a heatmap. The tiling evaluator has its own command-line entry point.
 
 ## Setup after cloning
 
@@ -55,34 +55,39 @@ python3.11 -m venv .venv
 .venv/bin/python -m pip check
 ```
 
-The requirements pin runtime packages, including the Hugging Face Hub client used by RemoteCLIP. The current local environment uses Python 3.13.3. A clean installation with the project's Python 3.11 target remains unverified. Install pytest separately using the instructions under Tests.
+The requirements pin runtime packages, including the Hugging Face Hub client used by RemoteCLIP. Install pytest separately using the instructions under Tests.
 
 For how pip installs requirements files, see the [pip user guide](https://pip.pypa.io/en/stable/user_guide/#requirements-files).
 
 ## CPU and GPU setup
 
-The script defaults to `DEVICE = "cpu"`; no GPU is required. Standard PyTorch packages differ by operating system and installation index. For an explicitly CPU-only Windows/Linux setup, install PyTorch first from its CPU index, then install the remaining requirements as above:
+The pipeline tests each CUDA device with a small matrix multiplication and selects the first one that succeeds. It falls back to CPU when none succeeds and prints the selected device at startup. This checks startup compatibility. Larger workloads can still exceed available GPU memory. Ollama manages its own device separately.
+
+For a Windows NVIDIA machine with a driver supporting CUDA 13.0, install matching GPU wheels into the project environment:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cpu
+.\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.14.1+cu130 torchvision==0.29.1+cu130
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-For an NVIDIA GPU, use the [official PyTorch installer](https://pytorch.org/get-started/locally/) to select a compatible CUDA build inside this same virtual environment. Ensure its base PyTorch version satisfies the requirements pin; if a different release is needed, agree on and validate a dependency update instead of silently mixing versions. A CUDA-enabled build can still run the script on CPU.
-
-Verify GPU availability before setting `DEVICE = "cuda"` in `pipeline/config.py`:
+For a CPU-only installation, use the CPU index and wheels instead:
 
 ```powershell
-.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__); print(torch.cuda.is_available())"
+.\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.14.1+cpu torchvision==0.29.1+cpu
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-The second line should print `True` for CUDA operation. Merely changing `DEVICE` does not add CUDA support to a CPU-only PyTorch installation.
+Check the selected device without loading any pipeline models:
+
+```powershell
+.\.venv\Scripts\python.exe -c "from pipeline.config import DEVICE; print(DEVICE)"
+```
 
 ## Input data and running
 
 The sample images in `inputImages/` are tracked by Git and included when cloning the repository. Add additional shareable image pairs to this folder as needed; keep private imagery outside the repository.
 
-Name files `before<N>` and `after<N>` with a supported extension such as `.png`, `.jpg`, `.jpeg`, `.tif`, or `.tiff`. Set `PAIR_ID` in `pipeline/config.py` to select the pair. Before/after images must have identical dimensions and represent spatially aligned tiles.
+Name files `before<N>` and `after<N>` with a supported extension such as `.png`, `.jpg`, `.jpeg`, `.tif`, or `.tiff`. The terminal lists complete pairs. Press Enter to accept `PAIR_ID` from `pipeline/config.py` when that pair is available. With redirected input, the script uses `PAIR_ID` unless you pass `--pair N`. Before/after images must have identical dimensions and represent spatially aligned tiles.
 
 Run from the repository root:
 
@@ -90,7 +95,7 @@ Run from the repository root:
 .\.venv\Scripts\python.exe pipeline_stage1_2.py
 ```
 
-Enter a target query at the prompt, or press Enter for the default building query. On the first run, Hugging Face downloads the selected Stage 1, detector, segmenter, and Stage 3 checkpoint files as their stages are reached, requiring internet access and local storage. Package installation does not download these weights. Later runs normally reuse the local Hugging Face cache. Weights are not committed to Git.
+Enter a target query at the prompt, or press Enter for the default building query. On the first run, Hugging Face downloads the selected Stage 1, detector, segmenter, and Stage 3 checkpoint files as their stages are reached, requiring internet access and local storage. Package installation does not download these weights. Later runs normally reuse the local Hugging Face cache. The Stage 4 classifier head is bundled in `pipeline/weights/`.
 
 ### Stage 1 scene screening
 
@@ -118,7 +123,7 @@ Stage 2 runs only if both images pass Stage 1. A successful Stage 2 writes:
 - `stage2json/<run_id>/mask_<box_id>.npy` for each retained SAM 2 detection. The JSON records the relative `mask_path` and `mask_area_px`. Otsu exports both fields as `null`.
 - `stage2json/latest.json` pointing to the latest successful Stage 2 export
 
-Outputs are ignored by Git. Stage 2 generates one shared run ID (`pair<N>_<date>_<time>_<microseconds>`) used by both stages. Repeated pipeline runs preserve earlier results. The latest pointer updates atomically only after Stage 2 writes all its outputs; rejected or failed runs leave it pointing to the previous successful Stage 2 run. This pointer does not indicate Stage 3 success. Both boxed scenes and the heatmap display the run ID and matching `B<id>` building labels. Compare outputs with the same run ID.
+Outputs are ignored by Git. Stage 2 generates one shared run ID (`pair<N>_<date>_<time>_<microseconds>`) used by Stages 2 through 4 and assessment chat. Repeated pipeline runs preserve earlier results. The latest pointer updates atomically only after Stage 2 writes all its outputs; rejected or failed runs leave it pointing to the previous successful Stage 2 run. This pointer does not indicate Stage 3 success. Both boxed scenes and the heatmap display the run ID. The boxed scenes also show `B<id>` building labels. Compare outputs with the same run ID.
 
 ### Manual tiling evaluation
 
@@ -142,7 +147,7 @@ To rerun Stage 3 separately against an existing export:
 python -m pipeline.stage3 --boxes stage2json/<run_id>/boxes.json --output stage3Heatmaps/review
 ```
 
-Replace `<run_id>` with the actual folder name. Omitting `--boxes` selects the latest successful Stage 2 export. Existing Stage 3 run folders are never overwritten: to reassess the same export with different visualization settings, use another `--output` directory, as above. Older exports without a run ID or source hashes must be regenerated through Stage 2. Both the main entry point and standalone Stage 3 accept `--shared-bank` for one bank of square before-image roof crops, or `--references DIR` for a bank of known-undamaged PNGs. Shared scoring averages the top 1% of anomaly-map values inside the footprint (box fallback for tiny fits) and records the whole-crop score, reference sources, after crop and local overlay. Paired mode retains its original score and rectangular crop. `--device` and `--output` can override defaults. Anomalib 2.7.0 and timm are included in `requirements.txt`; OpenCV headless supplies `cv2` for both stages.
+Replace `<run_id>` with the actual folder name. Omitting `--boxes` selects the latest successful Stage 2 export. Existing Stage 3 run folders are never overwritten: to reassess the same export with different visualization settings, use another `--output` directory, as above. Older exports without a run ID or source hashes must be regenerated through Stage 2. Both the main entry point and standalone Stage 3 accept `--shared-bank` for one bank of square before-image roof crops, or `--references DIR` for a bank of known-undamaged PNGs. Shared scoring averages the top 1% of anomaly-map values inside the footprint (box fallback for tiny fits) and records the whole-crop score, reference sources, after crop and local overlay. Paired mode retains its original score and rectangular crop. Standalone Stage 3 accepts `--device` and `--output` to override defaults. Anomalib and OpenCLIP install timm as a dependency.
 
 The configured `STAGE3_OUTPUT_DIR` defaults to `stage3Heatmaps/`. Each invocation uses the exact Stage 2 run ID:
 
@@ -160,7 +165,7 @@ Each building is cropped and assessed separately in memory. Raw anomaly maps are
 
 All displayed buildings share one scale, derived from the 30th and 98th percentiles of the covered scene pixels. Values at or below the lower limit are transparent; higher values progress through yellow, orange, and red with opacity rising to 80%. A flat scene uses a conservative 0-to-at-least-1 fallback to avoid exaggerating tiny numerical differences. This is scene-relative contrast, not calibrated damage severity, and default colors are not directly comparable across scenes.
 
-The image includes the run ID and a dark-backed `B<id> | Anomaly: <raw score>` label for each assessed building. Labels are placed near their building with leader lines, kept within image bounds, and positioned to reduce collisions. In very crowded scenes some overlap may remain. The label is the model's building-level score; the heatmap shows local map values, so they need not have the same numerical maximum. Annotations intentionally occupy some background pixels.
+The heatmap shows local anomaly values and the run ID. Per-building IDs and scores are available in `anomalies.json`.
 
 For consistent cross-scene displays, explicitly choose the same range for each run:
 
@@ -170,7 +175,7 @@ python -m pipeline.stage3 --display-range 0.15 0.65 --show-context --output stag
 
 These example limits are visualization settings, not validated intact/damaged thresholds. Choose production thresholds using known-intact and known-damaged examples. Low anomaly must not be interpreted as proof that a building is intact.
 
-`anomalies.json` records the shared run ID, matching boxed-image paths, source SHA-256 hashes, and a snapshot of each building's original `bbox_xyxy` and `rotated_corners`, alongside scores, integer crop bounds, raw-map paths, display mask type, and success/failure status. Stage 3 verifies the exact source-file bytes against Stage 2 hashes before loading the model, so replacing imagery under the same filename stops assessment instead of silently mixing runs. It also records the full-scene image path, overlap rule, selected range, scale mode, opacity settings and label positions. Crop or assessment errors are recorded while remaining buildings continue. Missing source images, mismatched dimensions/IDs, model initialization failures, out-of-memory errors, and output-write failures stop execution. Zero detections produce an empty report and annotated scene without loading AnomalyDINO.
+`anomalies.json` records the shared run ID, matching boxed-image paths, source SHA-256 hashes, and a snapshot of each building's original `bbox_xyxy` and `rotated_corners`, alongside scores, integer crop bounds, raw-map paths, display mask type, and success/failure status. Stage 3 verifies the exact source-file bytes against Stage 2 hashes before loading the model, so replacing imagery under the same filename stops assessment instead of silently mixing runs. It also records the full-scene image path, overlap rule, selected range, scale mode and opacity settings. Crop or assessment errors are recorded while remaining buildings continue. Missing source images, mismatched dimensions/IDs, model initialization failures, out-of-memory errors, and output-write failures stop execution. Zero detections produce an empty report and annotated scene without loading AnomalyDINO.
 
 
 A report has status `completed`, `partial`, `failed`, or `empty`, with success/failure counts. Generated outputs are ignored by Git. Old run directories are retained, and the exact new report path is printed and returned by Stage 3.
@@ -214,4 +219,4 @@ Add `--dry-run` to inspect the prompt and image without accessing Ollama, or `-q
 
 The tests use mocks and synthetic data. Pytest uses `.pytest_cache/` to remember information between runs, including which tests failed for `--lf`. Leftover `pytest-cache-files-*/` directories are temporary staging directories from cache setup. Both are ignored by Git and safe to delete when pytest is idle. To run without the cache, add `-p no:cacheprovider`.
 
-The local `documents/` folder is ignored by Git. Virtual environments, private imagery, generated results, cached models, credentials, and editor preferences stay local. `.env.example` files can be committed with placeholder values.
+Git ignores the root `documents/` folder and everything inside it. Images placed in `inputImages/` are eligible to be tracked. `.env.example` files can be committed with placeholder values.

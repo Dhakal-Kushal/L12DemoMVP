@@ -1,3 +1,20 @@
+import torch
+
+
+def detect_device() -> str:
+    """Select the first CUDA device that can execute a tensor operation."""
+    if torch.cuda.is_available():
+        for index in range(torch.cuda.device_count()):
+            device = f"cuda:{index}"
+            try:
+                probe = torch.ones((2, 2), device=device)
+                if (probe @ probe)[0, 0].item() == 2:
+                    return device
+            except RuntimeError:
+                continue
+    return "cpu"
+
+
 # Configuration
 PAIR_ID: int = 2
 IMAGE_DIR: str = "inputImages"
@@ -38,4 +55,4 @@ STAGE2_OUTLINE_IOU_THRESHOLD: float = 0.70
 STAGE2_CONTAINMENT_THRESHOLD: float = 0.95
 STAGE2_TILE_SIZE: int = 512  # Pixels. Set to 0 for full-image detection only.
 STAGE2_TILE_OVERLAP: float = 0.25
-DEVICE: str = "cpu"
+DEVICE: str = detect_device()

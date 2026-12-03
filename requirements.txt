@@ -1,4 +1,6 @@
+# Install matching CPU or CUDA builds from the PyTorch index first (see README).
 torch==2.14.1
+torchvision==0.29.1
 transformers==5.21.0
 huggingface-hub==2.4.0
 open_clip_torch==4.2.2
@@ -6,4 +8,3 @@ Pillow==12.2.0
 opencv-python-headless==5.0.0.93
 numpy==2.4.4
 anomalib==2.7.0
-timm==1.0.31

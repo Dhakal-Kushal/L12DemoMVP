@@ -228,7 +228,7 @@ def run_stage3_anomalydino(
             })
             print(f"Box {box_id}: raw anomaly score {score:.5f}")
 
-    overlay, visualization = render_heatmap(after_img, scene_map, coverage, results, display_range, run_id=run_id)
+    overlay, visualization = render_heatmap(after_img, scene_map, coverage, display_range, run_id=run_id)
     overlay_name = f"after{pair_id}_heatmap.png"
     overlay.save(run_dir / overlay_name)
 

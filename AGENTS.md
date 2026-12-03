@@ -31,7 +31,7 @@ pipeline/
     prompts.py                # Overhead prompt variations and case-insensitive concept matching
     runs.py                   # Run ID generation, validation, SHA-256 hashing
     geometry.py               # IoU, NMS, rotated bounding box fitting, containment suppression
-    heatmaps.py               # Anomaly map projection and scene overlay rendering
+    heatmaps.py               # Projects anomaly maps and renders scene overlays with the run ID and no building labels
     sam2_roofs.py              # SAM 2 mask → fitted rectangle conversion
     stage1.py                 # CLIP scene screening (SceneScorer, assess_pair, run_stage1_clip)
     stage2.py                 # OWLv2/DINO detection + SAM2/Otsu outlines (run_stage2)
@@ -45,6 +45,7 @@ scripts/
     tune_tiling.py            # Manual OWLv2 tiling evaluation on before images
     tiling_results.csv        # [gitignored] Default evaluation output
 tests/
+    test_device.py            # Automatic CUDA selection and CPU fallback
     test_geometry.py          # Synthetic IoU, NMS, containment, padding, and rotated-roof fitting tests
     test_assessment_chat.py   # Report joins, optional grades and mismatched IDs
     test_heatmaps.py          # SAM display mask alignment and resizing
@@ -58,8 +59,8 @@ stage2json/                   # [gitignored] Stage 2 JSON exports and per-box SA
 stage4grades/                 # [gitignored] Per-run provisional grades
 llavaContext/                 # [gitignored] Per-run chat sessions
 stage3Heatmaps/               # [gitignored] Stage 3 anomaly heatmaps and reports
-documents/                    # [gitignored] Local transcript and analysis report
-requirements.txt              # Nine runtime pins, including the Hugging Face Hub client for RemoteCLIP
+documents/                    # [gitignored] Local documents and all nested contents
+requirements.txt              # Runtime pins, including matching torch and torchvision versions
 ```
 
 ## Setup
@@ -68,7 +69,8 @@ requirements.txt              # Nine runtime pins, including the Hugging Face Hu
 # Create virtual environment with Python 3.11
 py -3.11 -m venv .venv
 
-# Install dependencies
+# For NVIDIA acceleration, install the matching CUDA wheels described in README first.
+# Install runtime dependencies
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
@@ -78,7 +80,7 @@ Model weights (RemoteCLIP, OWLv2, SAM 2, AnomalyDINO/DINOv2) are downloaded from
 ## Running
 
 ```bash
-# Full pipeline (interactive — will prompt for target query)
+# Full pipeline (interactive pair selection and target query)
 .\.venv\Scripts\python.exe pipeline_stage1_2.py
 
 # Stage 1 evaluation
@@ -96,11 +98,11 @@ Model weights (RemoteCLIP, OWLv2, SAM 2, AnomalyDINO/DINOv2) are downloaded from
 The manual tiling evaluator writes one CSV row per pair, tile size, and overlap. `num_tiles` excludes the full-scene pass, which always contributes proposals. `after_outline_nms` counts duplicate-outline survivors before containment suppression and is blank if local SAM weights or dependencies are unavailable. Elapsed time includes detection, segmentation when available, and NMS. It excludes model loading and image file I/O.
 
 ```bash
+# Install the test runner separately from runtime dependencies
+.\.venv\Scripts\python.exe -m pip install pytest
+
 # Run all tests
 .\.venv\Scripts\python.exe -m pytest tests/ -v
-
-# Or with unittest
-.\.venv\Scripts\python.exe -m unittest discover tests
 ```
 
 Tests use mocked scorers and synthetic data — they do **not** download models or require GPU.
@@ -113,8 +115,8 @@ All tunable parameters are in `pipeline/config.py` as module-level constants. Ke
 
 | Constant | Default | Purpose |
 |---|---|---|
-| `PAIR_ID` | `2` | Which before/after pair to process |
-| `DEVICE` | `"cpu"` | PyTorch device (`"cpu"` or `"cuda"`) |
+| `PAIR_ID` | `2` | Default before/after pair for terminal selection and redirected input |
+| `DEVICE` | `detect_device()` | First CUDA device passing a small matrix multiplication, otherwise CPU. See README for CUDA wheel installation. |
 | `STAGE1_MODEL` | `"chendelong/RemoteCLIP"` | CLIP checkpoint for scene screening |
 | `STAGE1_REJECT_MARGIN` | `2.0` | Logit gap required for hard rejection |
 | `STAGE2_DETECTOR` | `"owlv2"` | Detector backend (`"owlv2"` or `"grounding_dino"`) |
@@ -206,7 +208,7 @@ pipeline.llava_context reads Stage 2 and the available Stage 3/4 reports.
 
 2. **Do not modify binary image files.** The pipeline verifies SHA-256 hashes. Modifying any image invalidates existing Stage 2/3 outputs.
 
-3. **Do not add `input()` calls.** The existing one is a known issue. Use argparse for new CLI parameters.
+3. **Keep interactive input in the CLI entry point.** It prompts for the target query and offers pair selection on terminal input when `--pair` is omitted. Use argparse for new CLI parameters.
 
 4. **Do not change the run ID format.** `validate_run_id()` enforces the exact regex pattern. Stage 3 will reject non-conforming exports.
 
@@ -218,9 +220,7 @@ pipeline.llava_context reads Stage 2 and the available Stage 3/4 reports.
 
 8. **Generated output directories are gitignored.** Do not expect `boxedOutput/`, `stage2json/`, or `stage3Heatmaps/` to persist across clones.
 
-9. **The `report.txt` in root is engineering meeting notes**, not generated pipeline output. Do not modify or regenerate it.
-
-10. **Stage 2 `boxes` are duplicated in `before` and `after` sections of the JSON.** They must remain identical. Stage 3 validates this.
+9. **Stage 2 `boxes` are duplicated in `before` and `after` sections of the JSON.** They must remain identical. Stage 3 validates this.
 
 ## Output file formats
 
@@ -298,6 +298,6 @@ For each completed building, `display_mask` records the applied shape as `sam_ma
 
 ## Grading and assessment chat
 
-Stage 4 receives the verified Stage 2 export. The entry point accepts --pair and --skip-anomaly. Both paths enforce the Stage 1 gate. run_damage_grading writes stage4grades/<run_id>/damage_grades.json with provisional grades 0-3, review flags and source hashes. Unassessable roofs receive a null grade. Stage 4 uses the bundled xBD linear classifier on DINOv2 Small after-image features. STAGE4_OUTPUT_DIR controls its destination. python -m pipeline.llava_context --run-id RUN_ID opens assessment chat. --dry-run saves prompts and images offline. OLLAMA_URL and LLAVA_MODEL select the chat service.
+Stage 4 receives the verified Stage 2 export. The entry point accepts --pair and --skip-anomaly. Without --pair, prompt_pair_id lists complete before/after pairs on terminal input and accepts the configured default if available. Redirected input uses the configured pair by default. All modes enforce the Stage 1 gate. run_damage_grading writes stage4grades/<run_id>/damage_grades.json with provisional grades 0-3, review flags and source hashes. Unassessable roofs receive a null grade. Stage 4 uses the bundled xBD linear classifier on DINOv2 Small after-image features. STAGE4_OUTPUT_DIR controls its destination. python -m pipeline.llava_context --run-id RUN_ID opens assessment chat. --dry-run saves prompts and images offline. OLLAMA_URL and LLAVA_MODEL select the chat service.
 
 Both the entry point and standalone Stage 3 accept --shared-bank (before crops) and --references DIR (external normal PNGs). Default paired behavior is unchanged. Shared reports list reference images, per-building scoring regions, unmasked scores and per-crop visualizations. All scoring modes preserve run identity, source checks, scene overlays and display masks. Chat accepts grades, anomaly results or both from the same run.
